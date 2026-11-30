@@ -4,7 +4,7 @@ What `POST /operations/transactions` guarantees when commercetools asks for a re
 be charged against a saved method.
 
 The route is OAuth2-authenticated and requires `manage_project` or `manage_checkout_transactions`
-(`processor/src/routes/operation.route.ts:117-125`); it answers 201 with the transaction result.
+(`processor/src/routes/operation.route.ts:120-128`); it answers 201 with the transaction result.
 
 ## Rule 1: The installment id is a UUID and the sole idempotency anchor
 
@@ -112,7 +112,7 @@ separate builder from the browser checkout's on purpose.
 
 ---
 
-## Rule 10: A card decline books an `Authorization/Failure` and returns a `Failed` result
+## Rule 10: A decline is booked once and answered as `Failed`, not as an error
 
 **What:** a card error (including `authentication_required`) books `Authorization/Failure` if absent and
 returns 201 with `state: 'Failed'` and code `PaymentRejected`. A returned non-terminal status
@@ -120,7 +120,8 @@ returns 201 with `state: 'Failed'` and code `PaymentRejected`. A returned non-te
 masked.
 **Why:** a decline is an outcome commercetools must record, not a contract violation; the dedup is
 because a `payment_intent.payment_failed` webhook may write the same transaction.
-**Invariant:** at most one `Authorization/Failure` exists afterwards.
+**Invariant:** for a Stripe card error, `handleTransaction` resolves (does not throw) and at most one
+`Authorization/Failure` exists afterwards.
 **Implementation:** `processor/src/services/stripe-payment.service.ts:3355-3381` (thrown decline),
 `:3318-3331` (returned non-terminal status), `:3390-3415` (`bookAuthorizationFailureIfAbsent`),
 `:3642-3650` (`isStripeCardError`)

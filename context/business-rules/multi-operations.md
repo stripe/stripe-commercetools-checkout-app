@@ -21,7 +21,7 @@ If `amountPlanned.centAmount` is missing from the CT payment, the capture is rej
 
 **Invariant:** `STRIPE_ENABLE_MULTI_OPERATIONS=false` means only full captures are allowed. Any request with a partial amount must be rejected — `paymentIntents.capture` is not called when `isPartialCapture` is true and the flag is off.
 
-**Implementation:** `processor/src/services/stripe-payment.service.ts:323-378` → `capturePayment()` — partial test `:334-335`, early guard on `stripeEnableMultiOperations` `:338-348`. Operation route: `POST /operations/payment-intents/:id` (`processor/src/routes/operation.route.ts:84-90`).
+**Implementation:** `processor/src/services/stripe-payment.service.ts:323-378` → `capturePayment()` — partial test `:334-335`, early guard on `stripeEnableMultiOperations` `:338-348`. Operation route: `POST /operations/payment-intents/:id` (`processor/src/routes/operation.route.ts:87-93`).
 
 ---
 
@@ -53,7 +53,7 @@ There is also a separate code path inside `processStripeEvent()` that calls `bal
 
 **Implementation:**
 
-- `processor/src/routes/stripe-payment.route.ts:372-379` (dispatch only when the flag is on)
+- `processor/src/routes/stripe-payment.route.ts:375-382` (dispatch only when the flag is on)
 - `processor/src/services/stripe-payment.service.ts:2798-2850` → `processStripeEventMultipleCaptured()` (skips `:2803-2812`, delta `:2814-2821`)
 - `processor/src/services/stripe-payment.service.ts:2164-2190` → `applyMulticaptureAdjustment()`, called from `processStripeEvent()` (`:2068`) — the balance-transactions branch for multicapture-flagged PIs
 
@@ -66,7 +66,7 @@ There is also a separate code path inside `processStripeEvent()` that calls `bal
 **Implementation:**
 
 - `processor/src/services/stripe-payment.service.ts:2741-2796` → `processStripeEventRefunded()` (per-refund amount via `stripe.refunds.list`)
-- Dispatcher: `processor/src/routes/stripe-payment.route.ts:363-371` selects `processStripeEventRefunded` vs `processStripeEvent` based on `stripeEnableMultiOperations`.
+- Dispatcher: `processor/src/routes/stripe-payment.route.ts:366-374` selects `processStripeEventRefunded` vs `processStripeEvent` based on `stripeEnableMultiOperations`.
 
 ---
 

@@ -1,6 +1,6 @@
-# ct-connect-stripe-checkout — Adopter Guide
+# Adopter Guide
 
-> Who this is for: teams deploying ct-connect-stripe-checkout for one-time payments with
+> Who this is for: teams deploying this connector for one-time payments with
 > commercetools Checkout (and the off-session charges of commercetools Recurring Orders).
 > For connector internals see `context/ARCHITECTURE.md`. For how an application calls the connector
 > once it runs, see `context/host-integration.md`.
@@ -13,7 +13,8 @@ Before deploying, confirm you have:
 
 **Host platform:**
 - commercetools Composable Commerce with Connect and Checkout enabled. The processor pins
-  `@commercetools/connect-payments-sdk 1.2.2` and Node `>=24.22.1` (`processor/package.json:22-24`).
+  `@commercetools/connect-payments-sdk 1.5.0` (`processor/package.json:27`) and Node `>=24.22.1`
+  (`processor/package.json:22-24`).
 
 **commercetools:**
 - CT project with API client credentials (client ID, client secret, project key)
@@ -54,7 +55,7 @@ Post-deploy creates or updates these resources in your environment:
 | --- | --- | --- |
 | Stripe webhook endpoint | Stripe (updated, not created) | Receives 12 events — `charge.succeeded`, `charge.updated`, `charge.refunded`, `refund.updated`, `refund.failed`, `payment_intent.succeeded`, `payment_intent.canceled`, `payment_intent.payment_failed`, `payment_intent.requires_action`, `payment_intent.processing`, `payment_intent.partially_funded`, `customer_cash_balance_transaction.created` — delivers to the processor's `/stripe/webhooks`. The authoritative list is the `enabled_events` array in `processor/src/connectors/actions.ts`. URL and events are written only when the endpoint's URL differs from the deployment's (`processor/src/connectors/post-deploy.ts:28-32`) |
 | `payment-connector-stripe-customer-id` | CT Custom Type (customer) | Stores `stripeConnector_stripeCustomerId` — links a CT customer to their Stripe Customer |
-| CT Subscription `ct-connect-stripe-checkout-order-subscription-{topic}` | CT Subscription | Created by the `order-subscriber` app's post-deploy; delivers `OrderCreated` and `OrderCreatedFromRecurringOrder` messages through the Pub/Sub topic Connect provisions for the app, which Connect delivers to `/orderSubscriber`, so the order's `paymentState` can be written (`order-subscriber/src/connectors/subscription.ts:32-45`; `order-subscriber/src/constants.ts:15`) |
+| CT Subscription (key ends in `-order-subscription-{topic}`) | CT Subscription | Created by the `order-subscriber` app's post-deploy; delivers `OrderCreated` and `OrderCreatedFromRecurringOrder` messages through the Pub/Sub topic Connect provisions for the app, which Connect delivers to `/orderSubscriber`, so the order's `paymentState` can be written (`order-subscriber/src/connectors/subscription.ts:32-45`; `order-subscriber/src/constants.ts:15`) |
 
 > **Three applications are deployed, not two:** `processor` (service), `enabler` (assets) and
 > `order-subscriber` (event). The subscriber exists because for a card the money settles *before* the
@@ -75,7 +76,7 @@ Post-deploy creates or updates these resources in your environment:
 
 ### Step 1 — Deploy via CT Connect
 
-Deploy `ct-connect-stripe-checkout` through the CT Connect marketplace (or deploy your fork through
+Deploy this connector through the CT Connect marketplace (or deploy your fork through
 Connect). The post-deploy scripts run automatically and create the resources listed above. Then add
 it to a Checkout Application as a **Drop-in** payment integration (and, for Express, as Express
 Payments integrations) — `host-integration.md` §2.5 has the Merchant Center steps.
@@ -110,10 +111,12 @@ Other optional settings: `STRIPE_SAVED_PAYMENT_METHODS_CONFIG`, `STRIPE_PAYMENT_
 appearance, layout and Express element options, `STRIPE_APPLE_PAY_WELL_KNOWN`, `STRIPE_API_VERSION`,
 `CT_CUSTOM_TYPE_*`, `CT_PRODUCT_TYPE_SUBSCRIPTION_KEY`.
 
-> **Signing secret:** copy it from Stripe Dashboard → Developers → Webhooks → your endpoint → Signing
-> secret into `STRIPE_WEBHOOK_SIGNING_SECRET`. The endpoint is the one you created before install
-> (Section 1), so its secret is available before the first deploy; set it then. The first deploy
-> changes the endpoint's URL, not its secret.
+> **After first deploy:** copy the signing secret from Stripe Dashboard → Developers → Webhooks →
+> your endpoint → Signing secret into `STRIPE_WEBHOOK_SIGNING_SECRET`. The endpoint is the one you
+> created before install (Section 1), so its secret is available before the first deploy; set it
+> then. The first deploy changes the endpoint's URL, not its secret. The processor requires a usable
+> signing secret to boot, so set it before deploying; a secret that is set but wrong instead lets it
+> boot and every webhook answers 400 (commercetools will not update).
 
 ### Step 3 — Verify post-deploy resources
 
@@ -126,7 +129,7 @@ In Stripe Dashboard → Developers → Webhooks:
 
 In CT Merchant Center → Settings → Developer → Subscriptions:
 - A subscription for the `OrderCreated` message pointing at `/orderSubscriber` exists
-- Its key is `ct-connect-stripe-checkout-order-subscription-{topic}`, it covers `OrderCreated` and
+- Its key ends in `-order-subscription-{topic}`, it covers `OrderCreated` and
   `OrderCreatedFromRecurringOrder`, and its destination is a Google Cloud Pub/Sub topic, not a URL
   (`order-subscriber/src/connectors/subscription.ts:32-45`)
 
@@ -181,7 +184,7 @@ Blik (a Polish payment method) requires the PaymentIntent to exist **before** th
 (Stripe imposes them and omits the method with no error when one fails) (`processor/README.md:671-690`):
 
 - A **customer must be attached** to the PaymentIntent. Guest carts do not get the rail; Stripe accepts and discards the options rather than erroring. The processor attaches one only for a cart with a `customerId` whose commercetools customer already carries the Stripe customer id (`processor/src/services/stripe-payment.service.ts:812`, `:1464-1468`); the enabler's setup call `GET /customer/session` creates and stores that id for a logged-in shopper (`stripe-payment.service.ts:624-661`). Express attaches the customer only when its setup resolved one (`x-express-customer-session`, `stripe-payment.service.ts:1372-1377`).
-- **`setup_future_usage` must be absent.** Stripe removes `customer_balance` from `payment_method_types` when the method cannot be saved, with no error and no warning — so enabling saved payment methods (`STRIPE_SAVED_PAYMENT_METHODS_CONFIG`) or `STRIPE_CAPTURE_METHOD=manual` suppresses the tab. Subscription carts set `setup_future_usage`, so those markets need `flowType: pi_first`, which strips it.
+- **`setup_future_usage` must be absent.** Stripe removes `customer_balance` from `payment_method_types` when the method cannot be saved, with no error and no warning — so enabling saved payment methods (`STRIPE_SAVED_PAYMENT_METHODS_CONFIG`) or `STRIPE_CAPTURE_METHOD=manual` suppresses the tab.
   - The PaymentIntent's `setup_future_usage` comes from a recurring cart, the market's rule or
     `STRIPE_PAYMENT_INTENT_SETUP_FUTURE_USAGE` (`stripe-payment.service.ts:676-742`);
     `STRIPE_SAVED_PAYMENT_METHODS_CONFIG` reaches only the Customer Session
@@ -220,11 +223,11 @@ processor at startup. See `business-rules/payment-behavior-rules.md`.
 From Merchant Center or `POST /operations/payment-intents/{paymentId}` (OAuth2,
 `manage_checkout_payment_intents`) with `{"actions":[{"action":"refundPayment","amount":{…}}]}`;
 the actions are `capturePayment`, `refundPayment`, `cancelPayment`, `reversePayment`
-(`processor/src/routes/operation.route.ts:83-90`; `processor/src/dtos/operations/payment-intents.dto.ts:9-39`).
+(`processor/src/routes/operation.route.ts:86-93`; `processor/src/dtos/operations/payment-intents.dto.ts:9-39`).
 Partial captures require `STRIPE_ENABLE_MULTI_OPERATIONS=true`.
 A refused operation (Stripe error, partial capture without the flag, collapsed refund) answers
 **HTTP 200** with `outcome: rejected` — check the outcome, not the status; only a reverse with nothing to
-reverse answers 400 (`processor/src/routes/operation.route.ts:107-112`;
+reverse answers 400 (`processor/src/routes/operation.route.ts:110-115`;
 `business-rules/refunds-reversals.md` Rule 8).
 
 ### Recurring orders
@@ -277,7 +280,8 @@ Before go-live:
 
 | Symptom | Likely cause | Fix |
 | --- | --- | --- |
-| Stripe webhook events show HTTP 400 | `STRIPE_WEBHOOK_SIGNING_SECRET` wrong or not set | Copy signing secret from Stripe Dashboard webhook endpoint; redeploy |
+| Processor won't start | `STRIPE_WEBHOOK_SIGNING_SECRET` empty or a placeholder | Set a real signing secret (`whsec_…`) from the Stripe Dashboard webhook endpoint; redeploy |
+| Stripe webhook events show HTTP 400 | `STRIPE_WEBHOOK_SIGNING_SECRET` set but wrong (mismatched endpoint) | Copy the correct signing secret from the Stripe Dashboard webhook endpoint; redeploy |
 | Payment succeeds in Stripe but CT payment not updated | Webhook failing — signing secret mismatch | Same as above; also check processor logs for 400s |
 | No payment ever updates after checkout | Webhook endpoint not repointed | Check the deploy log; set `STRIPE_WEBHOOK_ID` and redeploy, or set the URL by hand |
 | CT payment stuck in `AUTHORIZATION:SUCCESS`, never moves to `CHARGE` | `payment_intent.succeeded` webhook not processed | Verify webhook health in Stripe Dashboard; check processor logs |
@@ -287,7 +291,7 @@ Before go-live:
 | All payments fail at startup with auth errors | Placeholder credentials in env vars (`'stripeSecretKey'`, `'xxx'`) | Set all required env vars with real values |
 | Processor does not start | Malformed `STRIPE_PAYMENT_BEHAVIOR_RULES` | Fix the JSON |
 | `payment-launchpad-purchase-order` not found | This connector never reads this type and logs nothing when it is absent (Section 2); the message comes from another component | — |
-| Bank transfer tab never appears, no error anywhere | `setup_future_usage` is set (often via `STRIPE_SAVED_PAYMENT_METHODS_CONFIG`) or `STRIPE_CAPTURE_METHOD=manual` — Stripe removes `customer_balance` from `payment_method_types` when the method cannot be saved. Also: no Stripe customer on the PaymentIntent, currency not `eur`, or bank transfer not activated in the Dashboard — **not** a missing `euBankTransferCountry`, which only pins the IBAN country | Clear `setup_future_usage` for that market, or set `flowType: pi_first` in `STRIPE_PAYMENT_BEHAVIOR_RULES` to strip it. Check processor logs — the connector warns and names the reason (startup warning for markets with `euBankTransferCountry`; per-cart warning "Bank transfer options were sent but Stripe will suppress the rail") |
+| Bank transfer tab never appears, no error anywhere | `setup_future_usage` is set (often via `STRIPE_SAVED_PAYMENT_METHODS_CONFIG`) or `STRIPE_CAPTURE_METHOD=manual` — Stripe removes `customer_balance` from `payment_method_types` when the method cannot be saved. Also: no Stripe customer on the PaymentIntent, currency not `eur`, or bank transfer not activated in the Dashboard — **not** a missing `euBankTransferCountry`, which only pins the IBAN country | Clear `setup_future_usage` for that market. Check processor logs — the connector warns and names the reason (startup warning for markets with `euBankTransferCountry`; per-cart warning "Bank transfer options were sent but Stripe will suppress the rail") |
 | Bank transfer tab missing only for some shoppers | Those carts have no customer attached. `customer_balance` requires one; Stripe accepts and discards the options for a guest cart rather than erroring. Express without a resolved customer behaves the same | Expected. The rail is only available to signed-in shoppers |
 | Shopper sees an Irish IBAN when you expected a local one | `euBankTransferCountry` not set for that market — Stripe derives the variant from the currency and defaults to IE | Set `euBankTransferCountry` to `DE`, `FR`, `IE` or `NL` in that market's rule |
 | Order sits at `paymentState: Pending` for days | Normal for a bank transfer awaiting a wire, **or an ACH debit awaiting settlement / microdeposit verification** — or the shopper abandoned it and never completed it | Nothing to fix if the payment is in flight. If abandoned, reconcile out of band and cancel the PaymentIntent in Stripe |

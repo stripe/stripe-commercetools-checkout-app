@@ -49,6 +49,7 @@ import {
 import { EU_BANK_TRANSFER_COUNTRIES } from '../../src/mappers/bank-transfer-mapper';
 import * as Config from '../../src/config/config';
 import * as ConfigModule from '../../src/config/config';
+import * as Context from '../../src/libs/fastify/context/context';
 import {
   OrderPaymentState,
   PaymentStatus,
@@ -173,11 +174,7 @@ describe('stripe-payment.service', () => {
     ctPaymentService: paymentSDK.ctPaymentService,
     ctOrderService: paymentSDK.ctOrderService,
     ctPaymentMethodService: paymentSDK.ctPaymentMethodService,
-    ctRecurringPaymentJobService:
-      (paymentSDK as any).ctRecurringPaymentJobService ||
-      ({
-        createRecurringPaymentJobIfApplicable: jest.fn<() => Promise<{ id: string } | null>>().mockResolvedValue(null),
-      } as any),
+    ctRecurringPaymentJobService: paymentSDK.ctRecurringPaymentJobService,
   };
   const paymentService: AbstractPaymentService = new StripePaymentService(opts);
   const stripePaymentService: StripePaymentService = new StripePaymentService(opts);
@@ -185,6 +182,9 @@ describe('stripe-payment.service', () => {
   beforeEach(() => {
     jest.setTimeout(10000);
     jest.resetAllMocks();
+    // These tests call the service with no request context. Since connect-payments-sdk 1.5.0 the cart-id getter rejects a
+    // session without a cart (401), so the session cart is supplied here; getCart is mocked per test.
+    jest.spyOn(Context, 'getCartIdFromContext').mockReturnValue('session-cart-id');
     Stripe.prototype.paymentIntents = {
       create: jest.fn(),
       update: jest.fn(),
@@ -2602,8 +2602,8 @@ describe('stripe-payment.service', () => {
       Stripe.prototype.customerSessions = {
         create: jest.fn(),
       } as unknown as Stripe.CustomerSessionsResource;
-      (paymentSDK.ctCartService as any).isRecurringCart = jest.fn().mockReturnValue(false);
-      const isRecurringCartMock = (paymentSDK.ctCartService as any).isRecurringCart as jest.Mock;
+      // spyOn (restored by afterEach), not a property assignment that would shadow the real method for the rest of the file
+      const isRecurringCartMock = jest.spyOn(paymentSDK.ctCartService, 'isRecurringCart').mockReturnValue(false);
       const mockCreateCustomer = jest
         .spyOn(Stripe.prototype.customerSessions, 'create')
         .mockReturnValue(Promise.resolve(mockCreateSessionResult));
@@ -2614,6 +2614,75 @@ describe('stripe-payment.service', () => {
       expect(result).toBeDefined();
       expect(mockCreateCustomer).toHaveBeenCalled();
       expect(isRecurringCartMock).toHaveBeenCalled();
+    });
+  });
+
+  // Runs against the REAL SDK isRecurringCart (no mock) — the connector side of
+  // test/services/sdk-recurring-cart.contract.spec.ts.
+  describe('recurring cart detection — real SDK isRecurringCart', () => {
+    const configuredFeatures = { payment_method_redisplay: 'enabled' };
+    const recurringCart = (origin: 'Customer' | 'RecurringOrder') => {
+      const cart = mockGetCartResult();
+      return {
+        ...cart,
+        origin,
+        lineItems: [
+          {
+            ...cart.lineItems[0],
+            recurrenceInfo: {
+              recurrencePolicy: { typeId: 'recurrence-policy', id: 'rp-1' },
+              priceSelectionMode: 'Fixed',
+            },
+          },
+        ],
+      } as unknown as ReturnType<typeof mockGetCartResult>;
+    };
+
+    beforeEach(() => {
+      jest.spyOn(Config, 'getConfig').mockReturnValue({
+        stripePaymentIntentSetupFutureUsage: 'none',
+        stripeSavedPaymentMethodConfig: configuredFeatures,
+      } as never);
+    });
+
+    test('the cart that originates a subscription forces setup_future_usage off_session', () => {
+      const result = (stripePaymentService as any).getPaymentIntentSetupFutureUsage(recurringCart('Customer'));
+      expect(result).toBe('off_session');
+    });
+
+    test('a recurring-order cycle cart does not force off_session and falls through to config', () => {
+      const result = (stripePaymentService as any).getPaymentIntentSetupFutureUsage(recurringCart('RecurringOrder'));
+      expect(result).toBeUndefined();
+    });
+
+    test('createSession enables off-session payment_method_save for the originating cart', async () => {
+      Stripe.prototype.customerSessions = { create: jest.fn() } as unknown as Stripe.CustomerSessionsResource;
+      const create = jest
+        .spyOn(Stripe.prototype.customerSessions, 'create')
+        .mockReturnValue(Promise.resolve(mockCreateSessionResult));
+
+      await stripePaymentService.createSession(mockStripeCustomerId, recurringCart('Customer'));
+
+      const features = (create.mock.calls[0][0] as Stripe.CustomerSessionCreateParams).components?.payment_element
+        ?.features;
+      expect(features).toStrictEqual({
+        ...configuredFeatures,
+        payment_method_save: 'enabled',
+        payment_method_save_usage: 'off_session',
+      });
+    });
+
+    test('createSession sends only the configured features for a recurring-order cycle cart', async () => {
+      Stripe.prototype.customerSessions = { create: jest.fn() } as unknown as Stripe.CustomerSessionsResource;
+      const create = jest
+        .spyOn(Stripe.prototype.customerSessions, 'create')
+        .mockReturnValue(Promise.resolve(mockCreateSessionResult));
+
+      await stripePaymentService.createSession(mockStripeCustomerId, recurringCart('RecurringOrder'));
+
+      const features = (create.mock.calls[0][0] as Stripe.CustomerSessionCreateParams).components?.payment_element
+        ?.features;
+      expect(features).toStrictEqual(configuredFeatures);
     });
   });
 

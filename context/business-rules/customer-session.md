@@ -16,6 +16,8 @@ identity; Stripe is the source of truth for the payment methods.
 
 **Why:** CT customers can exist before any Stripe interaction. Stripe customers may be deleted externally. The search-by-metadata fallback recovers from edge cases where the custom field was lost. UUID validation before search prevents Stripe from receiving malformed queries.
 
+**Invariant:** Never create a duplicate Stripe customer for the same CT customer. Always exhaust the lookup chain before creating.
+
 **Implementation:** `processor/src/services/stripe-payment.service.ts` → `retrieveOrCreateStripeCustomerId()` (`:2852-2877`), `validateStripeCustomerId()` (`:2879-2887`), `findStripeCustomer()` (`:2889-2903`, UUID check `:2891-2894` via `processor/src/utils.ts:18-21`), `createStripeCustomer()` (`:2905-2917`)
 
 ---
@@ -30,11 +32,20 @@ identity; Stripe is the source of truth for the payment methods.
 
 ---
 
-## Rule 3: Recurring carts force `off_session` and `payment_method_save`
+## Rule 3: Recurring carts resolve `off_session` and enable `payment_method_save`
 
-**What:** If the cart is identified as a recurring cart, `setup_future_usage` is forced to `off_session` regardless of the `STRIPE_PAYMENT_INTENT_SETUP_FUTURE_USAGE` config, and the customer session enables `payment_method_save` (with `payment_method_save_usage: off_session`).
+**What:** If the cart is identified as a recurring cart, `getPaymentIntentSetupFutureUsage` returns `off_session`, taking precedence over the `STRIPE_PAYMENT_INTENT_SETUP_FUTURE_USAGE` config, and the customer session enables `payment_method_save` (with `payment_method_save_usage: off_session`).
 
-**Why:** Recurring carts (subscriptions) require a saved payment method that can be charged without the customer being present. This is non-negotiable for subscription billing.
+**A recurring cart is one that originates a subscription**, as decided by the SDK's `isRecurringCart`
+with connect-payments-sdk `1.5.0` (pinned at `processor/package.json:27`): a `customerId` and a line item or
+custom line item with `recurrenceInfo`, **and an `origin` other than `RecurringOrder`**. The cart
+commercetools creates for each cycle of an existing Recurring Order is therefore **not** recurring:
+it resolves neither `off_session` nor `payment_method_save`, and storing its payment method creates no new
+recurring payment job.
+
+**Why:** Recurring carts (subscriptions) require a saved payment method that can be charged without the customer being present.
+
+**Invariant:** `getPaymentIntentSetupFutureUsage` returns `'off_session'` whenever `isRecurringCart(cart)` is true. The config override only applies when the cart is not recurring.
 
 **Implementation:** `processor/src/services/stripe-payment.service.ts` → `getPaymentIntentSetupFutureUsage()` (recurring branch `:682-687`), `createSession()` (`:2938-2957`, recurring features `:2947-2950`)
 
@@ -48,7 +59,7 @@ identity; Stripe is the source of truth for the payment methods.
 
 **Invariant:** Never create a Stripe customer or session for a guest cart. Return without customer data; the Payment Element will operate without saved methods.
 
-**Implementation:** `processor/src/services/stripe-payment.service.ts:624-662` → `getCustomerSession()` — early return if no `customerId` (`:627-631`); the route answers 204 for an empty result (`processor/src/routes/stripe-payment.route.ts:59-65`).
+**Implementation:** `processor/src/services/stripe-payment.service.ts:624-662` → `getCustomerSession()` — early return if no `customerId` (`:627-631`); the route answers 204 for an empty result (`processor/src/routes/stripe-payment.route.ts:62-68`).
 
 ---
 

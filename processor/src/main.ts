@@ -4,16 +4,17 @@ dotenv.config();
 import { setupFastify } from './server/server';
 
 (async () => {
-  const server = await setupFastify();
-
   const HOST = '0.0.0.0';
   try {
+    // setupFastify fails closed (throws) when the webhook signing secret is missing or a
+    // placeholder — so keep it inside the try to exit cleanly instead of crashing.
+    const server = await setupFastify();
     await server.listen({
       port: 8080,
       host: HOST,
     });
   } catch (err) {
-    server.log.error(err);
+    console.error(err);
     process.exit(1);
   }
 })();

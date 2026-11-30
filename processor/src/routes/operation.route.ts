@@ -22,9 +22,12 @@ import {
   TransactionResponseDTO,
 } from '../dtos/operations/transaction.dto';
 import { StripePaymentService } from '../services/stripe-payment.service';
+import { CartBoundSessionHook } from '../libs/fastify/hooks/cart-bound-session.hook';
 
 type OperationRouteOptions = {
   sessionHeaderAuthHook: SessionHeaderAuthenticationHook;
+  // Required, no default: GET /config reads no cart, so this hook is its only cart-binding check.
+  cartBoundSessionHook: CartBoundSessionHook;
   oauth2AuthHook: Oauth2AuthenticationHook;
   jwtAuthHook: JWTAuthenticationHook;
   authorizationHook: AuthorityAuthorizationHook;
@@ -35,7 +38,7 @@ export const operationsRoute = async (fastify: FastifyInstance, opts: FastifyPlu
   fastify.get<{ Reply: ConfigResponseSchemaDTO }>(
     '/config',
     {
-      preHandler: [opts.sessionHeaderAuthHook.authenticate()],
+      preHandler: [opts.sessionHeaderAuthHook.authenticate(), opts.cartBoundSessionHook.authenticate()],
       schema: {
         response: {
           200: ConfigResponseSchema,

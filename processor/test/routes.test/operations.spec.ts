@@ -26,6 +26,7 @@ type CommercetoolsRecurringPaymentJobService = {
 };
 import { IncomingHttpHeaders } from 'node:http';
 import { operationsRoute } from '../../src/routes/operation.route';
+import { CartBoundSessionHook } from '../../src/libs/fastify/hooks/cart-bound-session.hook';
 import { StripePaymentService } from '../../src/services/stripe-payment.service';
 import { mockRoute__paymentIntent_succeed, mockRoute__paymentsComponents_succeed } from '../utils/mock-routes-data';
 import { appLogger } from '../../src/payment-sdk';
@@ -98,6 +99,8 @@ describe('/operations APIs', () => {
       oauth2AuthHook: spiedOauth2AuthenticationHook,
       jwtAuthHook: spiedJwtAuthenticationHook,
       sessionHeaderAuthHook: spiedSessionHeaderAuthenticationHook,
+      // No request context here; the real hook is covered by test/server/cart-bound-session.wiring.spec.ts.
+      cartBoundSessionHook: { authenticate: () => async () => undefined } as unknown as CartBoundSessionHook,
       authorizationHook: spiedAuthorityAuthorizationHook,
       paymentService: spiedPaymentService,
     });

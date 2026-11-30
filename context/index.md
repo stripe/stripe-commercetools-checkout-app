@@ -1,4 +1,4 @@
-# Context Index — ct-connect-stripe-checkout
+# Context Index
 
 **What this connector covers:** Stripe Payment Element and Express Checkout for commercetools Checkout —
 one-time payments, 3DS, EU bank transfer and async settlement, capture / cancel / refund / reverse,

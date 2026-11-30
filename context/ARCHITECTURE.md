@@ -1,4 +1,4 @@
-# ct-connect-stripe-checkout — Architecture
+# Architecture
 
 ## At a glance
 
@@ -47,7 +47,7 @@ processor only reads orders and writes `paymentState` (`processor/src/services/s
 | Project | Type | Stack | Purpose |
 | --- | --- | --- | --- |
 | `enabler/` | ui (browser library) | TypeScript 5.9, Vite 7 library build (`es` + `umd`), `@stripe/stripe-js ^5.6.0` (lock: 5.10.0), Node `>=24.22.1` at build time | Mounts Stripe elements in the host page and calls the processor (`enabler/vite.config.ts:11-18`, `enabler/package.json:19`) |
-| `processor/` | service | TypeScript, Fastify 5.12, `@commercetools/connect-payments-sdk 1.2.2`, `stripe ^20.1.0` (lock: 20.4.1), Node `>=24.22.1` | Payment logic, payment operations, recurring charges, webhooks (`processor/package.json:22-24`) |
+| `processor/` | service | TypeScript, Fastify 5.12, `@commercetools/connect-payments-sdk 1.5.0`, `stripe ^20.1.0` (lock: 20.4.1), Node `>=24.22.1` | Payment logic, payment operations, recurring charges, webhooks (`processor/package.json:22-24`) |
 | `order-subscriber/` | event-handler | TypeScript 5.9, Fastify 5.12, Node `>=24.22.1` | Writes `Order.paymentState` when an order is created (`order-subscriber/package.json:21`) |
 
 **Not modules.** `jwt-server/server.js` is a local JWT/JWKS mock used by `docker-compose.yaml`; it
@@ -56,7 +56,7 @@ has no dependency manifest and no `deployAs` entry. `docs/` holds two diagrams a
 ## 3. Shared Infrastructure
 
 ```text
-ct-connect-stripe-checkout/
+./
 ├── connect.yaml          ← one manifest, three deployAs: enabler (assets) · order-subscriber (event) · processor (service)
 ├── docker-compose.yaml   ← local dev only
 ├── enabler/              ← browser bundle (Vite library mode)
@@ -95,18 +95,18 @@ Every field the enabler reads is present in the processor's response.
 | `GET /operations/config` | `payment-enabler-mock.ts:364` | `processor/src/services/stripe-payment.service.ts:215-221` | match |
 | `POST /express-config` | `payment-enabler-mock.ts:314` | `processor/src/services/stripe-payment.service.ts:215-221` | match |
 | `GET /customer/session` | `payment-enabler-mock.ts:436` | `processor/src/services/stripe-payment.service.ts:654-658` (204 when there is no customer) | match |
-| `GET /payments` | `enabler/src/dropin/dropin-embedded.ts:131`, `enabler/src/express/dropin-express.ts:495`, `payment-enabler-mock.ts:372` | `processor/src/services/stripe-payment.service.ts:955-961` | match. Headers `x-express-checkout: 'true'` and `x-express-customer-session: 'true'` sent (`dropin-express.ts:595-600`); the processor accepts `'true'` or `'1'` for the first and only `'true'` for the second (`processor/src/routes/stripe-payment.route.ts:85-87`) |
-| `POST /confirmPayments/:id` | `dropin-embedded.ts:247`, `dropin-express.ts:571` | `processor/src/routes/stripe-payment.route.ts:121-142` | fields match |
+| `GET /payments` | `enabler/src/dropin/dropin-embedded.ts:131`, `enabler/src/express/dropin-express.ts:495`, `payment-enabler-mock.ts:372` | `processor/src/services/stripe-payment.service.ts:955-961` | match. Headers `x-express-checkout: 'true'` and `x-express-customer-session: 'true'` sent (`dropin-express.ts:595-600`); the processor accepts `'true'` or `'1'` for the first and only `'true'` for the second (`processor/src/routes/stripe-payment.route.ts:88-90`) |
+| `POST /confirmPayments/:id` | `dropin-embedded.ts:247`, `dropin-express.ts:571` | `processor/src/routes/stripe-payment.route.ts:124-145` | fields match |
 | `GET /express-payment-data` | `dropin-express.ts:240` | `processor/src/services/stripe-payment.service.ts:1852` | match |
 
 ### 4.2 processor → order-subscriber: `Payment.paymentMethodInfo.paymentInterface`
 
-- **Written** by the processor from `PAYMENT_INTERFACE`, default `'checkout-stripe'`
-  (`processor/src/config/config.ts:267`), onto every Payment it creates
-  (`processor/src/services/stripe-payment.service.ts:900-920`). On the recurring path the caller
-  may supply it (`processor/src/services/stripe-payment.service.ts:3216`).
-- **Read** by the subscriber against `'checkout-stripe'`
-  (`order-subscriber/src/constants.ts:39`, filter at `order-subscriber/src/clients/order.client.ts:136-139`).
+- The processor stamps the interface `'checkout-stripe'` (`PAYMENT_INTERFACE`,
+  `processor/src/config/config.ts:267`) onto every Payment it creates
+  (`processor/src/services/stripe-payment.service.ts:900-920`); the subscriber reads it against
+  `'checkout-stripe'` (`order-subscriber/src/constants.ts:39`, filter at
+  `order-subscriber/src/clients/order.client.ts:136-139`). `PAYMENT_INTERFACE` must stay
+  `checkout-stripe` for the order-subscriber to work.
 
 ### 4.3 processor ⇄ order-subscriber: `Payment.transactions` and `Order.paymentState`
 
@@ -169,7 +169,7 @@ processor/src/
 ```
 
 Two `StripePaymentService` instances exist: one for `/operations/*` (`processor/src/server/app.ts:4`)
-and one for the browser and webhook routes (`processor/src/server/plugins/stripe-payment.plugin.ts:15`).
+and one for the browser and webhook routes (`processor/src/server/plugins/stripe-payment.plugin.ts:16`).
 
 ### order-subscriber
 
@@ -191,18 +191,18 @@ that calls it — never from the route name.
 
 | Trigger | Module | Detail | Auth | Caller |
 | --- | --- | --- | --- | --- |
-| HTTP GET | processor | `/customer/session` (`processor/src/routes/stripe-payment.route.ts:48`) | session header | another application — the enabler |
-| HTTP GET | processor | `/payments` (`:74`) | session header | another application — the enabler |
-| HTTP POST | processor | `/confirmPayments/:id` (`:92`) → 200 approved · 202 pending · 400 rejected | session header | another application — the enabler |
-| HTTP GET | processor | `/express-payment-data` (`:147`) | session header | another application — the enabler |
-| HTTP GET | processor | `/config-element/:paymentComponent` (`:394`) | session header | another application — the enabler |
-| HTTP POST | processor | `/express-config` (`:433`) | Origin allow-list (`ALLOWED_ORIGINS`) | another application — the enabler |
-| HTTP GET | processor | `/applePayConfig` (`:419`) | public | — |
-| HTTP POST | processor | `/stripe/webhooks` (`:208`) | Stripe signature (HMAC), verified in the handler (`stripe-payment.route.ts:220`) | external service callback — Stripe |
-| HTTP GET | processor | `/operations/config` (`processor/src/routes/operation.route.ts:35`) | session header | another application — the enabler (`enabler/src/payment-enabler/payment-enabler-mock.ts:364`) |
-| HTTP GET | processor | `/operations/status`, `/operations/payment-components` (`:51`, `:67`) | JWT | host platform |
-| HTTP POST | processor | `/operations/payment-intents/:id` — capture, cancel, refund, reverse (`:83`) | OAuth2 + `manage_project` or `manage_checkout_payment_intents` | host platform, or an operator holding those scopes |
-| HTTP POST | processor | `/operations/transactions` — recurring off-session charge → 201 (`:118`) | OAuth2 + `manage_project` or `manage_checkout_transactions` | host platform (commercetools recurring orders) |
+| HTTP GET | processor | `/customer/session` (`processor/src/routes/stripe-payment.route.ts:51`) | session header, then a cart-bound session check — 401 for a session with no cart | another application — the enabler |
+| HTTP GET | processor | `/payments` (`:77`) | session header, then a cart-bound session check — 401 for a session with no cart | another application — the enabler |
+| HTTP POST | processor | `/confirmPayments/:id` (`:95`) → 200 approved · 202 pending · 400 rejected | session header, then a cart-bound session check — 401 for a session with no cart | another application — the enabler |
+| HTTP GET | processor | `/express-payment-data` (`:150`) | session header, then a cart-bound session check — 401 for a session with no cart | another application — the enabler |
+| HTTP GET | processor | `/config-element/:paymentComponent` (`:397`) | session header, then a cart-bound session check — 401 for a session with no cart | another application — the enabler |
+| HTTP POST | processor | `/express-config` (`:436`) | Origin allow-list (`ALLOWED_ORIGINS`) | another application — the enabler |
+| HTTP GET | processor | `/applePayConfig` (`:422`) | public | — |
+| HTTP POST | processor | `/stripe/webhooks` (`:211`) | Stripe signature: an empty or placeholder signing secret is rejected with 400, then HMAC-verified via `constructEvent` (`stripe-payment.route.ts:225-227`, `:232`) | external service callback — Stripe |
+| HTTP GET | processor | `/operations/config` (`processor/src/routes/operation.route.ts:38`) | session header, then a cart-bound session check — 401 for a session with no cart | another application — the enabler (`enabler/src/payment-enabler/payment-enabler-mock.ts:364`) |
+| HTTP GET | processor | `/operations/status`, `/operations/payment-components` (`:54`, `:70`) | JWT | host platform |
+| HTTP POST | processor | `/operations/payment-intents/:id` — capture, cancel, refund, reverse (`:86`) | OAuth2 + `manage_project` or `manage_checkout_payment_intents` | host platform, or an operator holding those scopes |
+| HTTP POST | processor | `/operations/transactions` — recurring off-session charge → 201 (`:121`) | OAuth2 + `manage_project` or `manage_checkout_transactions` | host platform (commercetools recurring orders) |
 | HTTP POST (Pub/Sub push) | order-subscriber | `/orderSubscriber` — `OrderCreated`, `OrderCreatedFromRecurringOrder` (`order-subscriber/src/main.ts:8`, `order-subscriber/src/routes/order.route.ts:8`) | — | host platform |
 | Direct call | enabler | `new Enabler(options)` → `createDropinBuilder('embedded')`, `createExpressBuilder('dropin')` | session id forwarded as `X-Session-Id` | another application — the merchant checkout |
 | Browser event | enabler | Express `click`, `confirm`, `cancel`, `shippingaddresschange`, `shippingratechange` (`enabler/src/express/dropin-express.ts:207-228`) | — | external service callback — Stripe.js |
@@ -224,7 +224,7 @@ that calls it — never from the route name.
 | Customer | `customers.retrieve`, `customers.search`, `customers.create`; `customerSessions.create`; `ephemeralKeys.create` (the only call given `STRIPE_API_VERSION`) | `:2881`, `:2896`, `:2908`, `:2940`, `:2962-2964` |
 | Saved methods | `paymentMethods.retrieve`, `paymentMethods.list` (status check) | `:1983`, `:2619`, `:3578`, `:255` |
 | Multicapture | `balanceTransactions.list` | `:2174` |
-| Webhooks | `webhooks.constructEvent`; at deploy `webhookEndpoints.retrieve` + `update` | `processor/src/routes/stripe-payment.route.ts:220`; `processor/src/connectors/actions.ts:52`, `:64` |
+| Webhooks | `webhooks.constructEvent`; at deploy `webhookEndpoints.retrieve` + `update` | `processor/src/routes/stripe-payment.route.ts:232`; `processor/src/connectors/actions.ts:52`, `:64` |
 
 ### commercetools
 
@@ -265,21 +265,21 @@ that calls it — never from the route name.
 | `payment-connector-subscription-line-item-type` (`CT_CUSTOM_TYPE_SUBSCRIPTION_LINE_ITEM_KEY`) | line-item | no | yes |
 | `payment-connector-subscription-information` (`CT_PRODUCT_TYPE_SUBSCRIPTION_KEY`) | product-type | no | yes |
 
-The order-subscriber creates one commercetools Subscription per deployment, keyed
-`ct-connect-stripe-checkout-order-subscription-{topic}` (`order-subscriber/src/constants.ts:47`, `:73-76`).
+The order-subscriber creates one commercetools Subscription per deployment
+(`order-subscriber/src/constants.ts:47`, `:73-76`).
 
 ## 9. Webhook Event Subscriptions
 
 Registered on the Stripe endpoint by post-deploy, overwritten on every deploy whose endpoint URL has
 changed (`processor/src/connectors/actions.ts:65-85`). Transactions per event from the converter
 (`processor/src/services/converters/stripeEventConverter.ts:263-385`) and the route
-(`processor/src/routes/stripe-payment.route.ts:257-382`).
+(`processor/src/routes/stripe-payment.route.ts:260-385`).
 
 | Event | CT write |
 | --- | --- |
 | `payment_intent.succeeded` | `Charge/Success` at `amount_received`; promotes a lingering `Authorization/Pending`; stores the payment method; order → `Paid` |
 | `payment_intent.processing` | `Authorization/Pending` at `pi.amount`, deduped; order → `Pending` |
-| `payment_intent.requires_action` | bank transfer only (`isBankTransferNextAction`, route `:324`): `Authorization/Pending`; order → `Pending` |
+| `payment_intent.requires_action` | bank transfer only (`isBankTransferNextAction`, route `:324`): `Authorization/Pending` |
 | `payment_intent.partially_funded` | no transaction; reaches the service only when the payload carries bank-transfer instructions (route `:324`) |
 | `payment_intent.canceled` | `Authorization/Failure` **and** `CancelAuthorization/Success`, both at `pi.amount`; order → `Failed` |
 | `payment_intent.payment_failed` | `Authorization/Failure` at `amount_received`; order → `Failed` |
@@ -304,7 +304,7 @@ runs when the setting is absent; "Manifest" is what `connect.yaml` declares.
 | `CTP_AUTH_URL`, `CTP_API_URL` | processor, order-subscriber | processor europe-west1 defaults (`config.ts:239-240`); subscriber throws | both, with defaults | OAuth and API endpoints |
 | `CTP_SESSION_URL`, `CTP_CHECKOUT_URL`, `CTP_JWKS_URL`, `CTP_JWT_ISSUER` | processor | europe-west1 defaults (`config.ts:237-242`) | processor; `CTP_CHECKOUT_URL` required **with no default** in the manifest | Session API, Checkout API, JWT validation |
 | `STRIPE_SECRET_KEY` | processor | `'stripeSecretKey'` (`config.ts:253`) | secured, required | Stripe API |
-| `STRIPE_WEBHOOK_SIGNING_SECRET` | processor | `''` (`config.ts:254`) | secured, required | webhook HMAC |
+| `STRIPE_WEBHOOK_SIGNING_SECRET` | processor | `''` (`config.ts:254`); an empty or placeholder secret is rejected at startup and in the route before `constructEvent` | secured, required | webhook HMAC |
 | `STRIPE_PUBLISHABLE_KEY` | processor (served to the enabler) | `''` (`config.ts:257`) | required | Stripe.js initialisation |
 | `STRIPE_WEBHOOK_ID` | processor post-deploy | `''` → endpoint not updated, stderr only (`processor/src/connectors/post-deploy.ts:20-26`) | required | which Stripe endpoint post-deploy points at the service |
 | `STRIPE_CAPTURE_METHOD` | processor | `'automatic'` (`config.ts:255`) | default `automatic` | PaymentIntent `capture_method`; a behaviour rule can override per cart. `/express-config` and `/operations/config` report the env value only (`processor/src/services/stripe-payment.service.ts:218`) |
@@ -316,7 +316,7 @@ runs when the setting is absent; "Manifest" is what `connect.yaml` declares.
 | `STRIPE_APPEARANCE_PAYMENT_ELEMENT`, `STRIPE_LAYOUT`, `STRIPE_BEHAVIOR_PAYMENT_ELEMENT`, `STRIPE_COLLECT_BILLING_ADDRESS`, `STRIPE_EXPRESS_ELEMENT_OPTIONS` | processor (served to the enabler) | layout `{"type":"tabs","defaultCollapsed":false}`, billing `'auto'`; invalid element-options JSON → `{}` (`config.ts:256-264`, `processor/src/utils.ts:29-62`) | declared | element appearance and behaviour; Express options filtered to 7 keys in the enabler (`enabler/src/payment-enabler/payment-enabler-mock.ts:26-28`) |
 | `STRIPE_APPLE_PAY_WELL_KNOWN` | processor | `'mockWellKnown'` (`config.ts:258`) | optional | `/applePayConfig` body |
 | `STRIPE_API_VERSION` | processor | `'2025-12-15.clover'`; applied **only** to `ephemeralKeys.create` (`config.ts:259`) | default | — |
-| `PAYMENT_INTERFACE` | processor | `'checkout-stripe'` (`config.ts:267`) | processor only, optional | Payment ownership discriminator (§4.2) |
+| `PAYMENT_INTERFACE` | processor | `'checkout-stripe'` (`config.ts:267`) | processor only | Payment ownership discriminator — must stay `checkout-stripe` for the order-subscriber (§4.2) |
 | `MERCHANT_RETURN_URL` | processor | `''`; the session's value wins (`config.ts:268`, `processor/src/services/stripe-payment.service.ts:779`) | required | `confirmPayment` return URL |
 | `ALLOWED_ORIGINS` | processor | `''` (`config.ts:275`) | required | CORS allow-list for `/express-config` |
 | `CT_CUSTOM_TYPE_STRIPE_CUSTOMER_KEY`, `CT_CUSTOM_TYPE_LAUNCHPAD_PURCHASE_ORDER_KEY`, `CT_CUSTOM_TYPE_SUBSCRIPTION_LINE_ITEM_KEY`, `CT_PRODUCT_TYPE_SUBSCRIPTION_KEY` | processor | the keys in §8 (`processor/src/custom-types/custom-types.ts:4`, `:12`, `:40`, `:84`) | required, with defaults | type keys |

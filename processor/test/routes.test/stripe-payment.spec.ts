@@ -56,6 +56,7 @@ import {
 import * as Config from '../../src/config/config';
 import * as Logger from '../../src/libs/logger/index';
 import { StripeHeaderAuthHook } from '../../src/libs/fastify/hooks/stripe-header-auth.hook';
+import { CartBoundSessionHook } from '../../src/libs/fastify/hooks/cart-bound-session.hook';
 import { appLogger } from '../../src/payment-sdk';
 
 jest.mock('stripe', () => ({
@@ -134,6 +135,10 @@ describe('Stripe Payment APIs', () => {
 
   const spiedStripeHeaderAuthHook = new StripeHeaderAuthHook();
 
+  // This spec has no request context, so the real guard would reject every session route. The real hook,
+  // wired through the real plugins, is covered by test/server/cart-bound-session.wiring.spec.ts.
+  const noopCartBoundSessionHook = { authenticate: () => async () => undefined } as unknown as CartBoundSessionHook;
+
   const originalEnv = process.env;
 
   beforeAll(async () => {
@@ -145,18 +150,21 @@ describe('Stripe Payment APIs', () => {
     await fastifyApp.register(paymentRoutes, {
       prefix: '/',
       sessionHeaderAuthHook: spiedSessionHeaderAuthenticationHook,
+      cartBoundSessionHook: noopCartBoundSessionHook,
       paymentService: spiedPaymentService,
     });
 
     await fastifyApp.register(configElementRoutes, {
       prefix: '/',
       sessionHeaderAuthHook: spiedSessionHeaderAuthenticationHook,
+      cartBoundSessionHook: noopCartBoundSessionHook,
       paymentService: spiedPaymentService,
     });
 
     await fastifyApp.register(customerRoutes, {
       prefix: '/',
       sessionHeaderAuthHook: spiedSessionHeaderAuthenticationHook,
+      cartBoundSessionHook: noopCartBoundSessionHook,
       paymentService: spiedPaymentService,
     });
   });
@@ -210,6 +218,40 @@ describe('Stripe Payment APIs', () => {
       expect(response.statusCode).toEqual(200);
       expect(spiedPaymentService.processStripeEvent).toHaveBeenCalled();
       expect(spiedPaymentService.processStripeEvent).toHaveBeenCalledTimes(1);
+    });
+
+    test('it rejects the webhook with 400 when the signing secret is empty, before verifying or processing', async () => {
+      // Misconfigured deployment: the signing secret is empty (connect.yaml declares it required,
+      // but config.ts defaults it to '').
+      setupMockConfig({
+        stripeSecretKey: 'stripeSecretKey',
+        stripeWebhookSigningSecret: '',
+        authUrl: 'https://auth.europe-west1.gcp.commercetools.com',
+      });
+
+      // Model the real fail-open: stripe-node computes the HMAC over the empty key and ACCEPTS a
+      // forged signature (reproduced against 20.4.1). If the guard is missing, this mocked
+      // constructEvent would return a forged event and the handler would process it.
+      Stripe.prototype.webhooks = { constructEvent: jest.fn() } as unknown as Stripe.Webhooks;
+      const constructEventSpy = jest
+        .spyOn(Stripe.prototype.webhooks, 'constructEvent')
+        .mockReturnValue(mockEvent__paymentIntent_succeeded_captureMethodManual);
+
+      jest.spyOn(StripePaymentService.prototype, 'processStripeEvent').mockReturnValue(Promise.resolve());
+
+      //When
+      const response = await fastifyApp.inject({
+        method: 'POST',
+        url: `/stripe/webhooks`,
+        headers: {
+          'stripe-signature': 't=123,v1=a_signature_forged_over_the_empty_key',
+        },
+      });
+
+      //Then — fail closed: no verification, no processing.
+      expect(response.statusCode).toEqual(400);
+      expect(constructEventSpy).not.toHaveBeenCalled();
+      expect(spiedPaymentService.processStripeEvent).not.toHaveBeenCalled();
     });
 
     test('it should route a payment_intent.processing event to processStripeEvent.', async () => {
@@ -427,6 +469,7 @@ describe('Stripe Payment APIs', () => {
     test('it should handle a payment_intent.payment_failed event gracefully.', async () => {
       setupMockConfig({
         stripeSecretKey: 'stripeSecretKey',
+        stripeWebhookSigningSecret: 'stripeWebhookSigningSecret',
         authUrl: 'https://auth.europe-west1.gcp.commercetools.com',
       });
 
@@ -451,6 +494,7 @@ describe('Stripe Payment APIs', () => {
     test('it should handle a payment_intent.requires_action event gracefully.', async () => {
       setupMockConfig({
         stripeSecretKey: 'stripeSecretKey',
+        stripeWebhookSigningSecret: 'stripeWebhookSigningSecret',
         authUrl: 'https://auth.europe-west1.gcp.commercetools.com',
       });
 

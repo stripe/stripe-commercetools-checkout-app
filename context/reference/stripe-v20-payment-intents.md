@@ -15,7 +15,7 @@ so the SDK's default API version applies; `STRIPE_API_VERSION` reaches only `eph
 - `stripe.paymentIntents.create()` returns `Stripe.PaymentIntent` (typed)
 - `latest_charge` field on PaymentIntent is now a full `Stripe.Charge` object when expanded
 - `stripe.webhooks.constructEventAsync()` available for async webhook validation (this connector
-  uses the synchronous `webhooks.constructEvent`, `processor/src/routes/stripe-payment.route.ts:220`)
+  uses the synchronous `webhooks.constructEvent`, `processor/src/routes/stripe-payment.route.ts:223`)
 
 ## What this unit uses it for
 
@@ -42,7 +42,7 @@ The create path reads these statuses on the cart's existing PaymentIntent before
 | `amount` | integer (cents) | Payment amount — always integer, never float |
 | `currency` | string (ISO 4217) | Lowercase currency code from CT cart |
 | `capture_method` | `automatic` \| `automatic_async` \| `manual` | Set by `STRIPE_CAPTURE_METHOD` env var, or per cart by `STRIPE_PAYMENT_BEHAVIOR_RULES` (`processor/src/services/stripe-payment.service.ts:778`) |
-| `setup_future_usage` | `on_session` \| `off_session` | Set by `STRIPE_PAYMENT_INTENT_SETUP_FUTURE_USAGE`; overridable per cart, and sent only when a customer is bound (`processor/src/services/stripe-payment.service.ts:676-742`, `:1464-1468`) |
+| `setup_future_usage` | `on_session` \| `off_session` | Set by `STRIPE_PAYMENT_INTENT_SETUP_FUTURE_USAGE`; forced `off_session` for recurring carts, overridable per cart, stripped under `pi_first`, and sent only when a customer is bound (`processor/src/services/stripe-payment.service.ts:676-742`, `:1464-1468`) |
 | `metadata` | object | Stores CT cart ID, project key, payment ID — `cart_id`, `ct_project_key`, `ct_customer_id` at create (`:1475-1479`); `ct_payment_id` by a separate `paymentIntents.update` (`:1393-1400`). `cart_id` is now also checked at confirm (`:1728-1737`) |
 | `customer` | string (cus_xxx) | Stripe customer ID for saved payment methods |
 
@@ -59,7 +59,7 @@ The create path reads these statuses on the cart's existing PaymentIntent before
 | `paymentMethods.retrieve` / `.list` | `processor/src/services/stripe-payment.service.ts:1983`, `:2619`, `:3578`, `:255` | method type, saving, health |
 | `customers.retrieve` / `.search` / `.create` | `processor/src/services/stripe-payment.service.ts:2881`, `:2896`, `:2908` | Stripe customer for a commercetools customer |
 | `customerSessions.create`, `ephemeralKeys.create` | `processor/src/services/stripe-payment.service.ts:2940`, `:2962` | saved methods in the Payment Element |
-| `webhooks.constructEvent` | `processor/src/routes/stripe-payment.route.ts:220` | HMAC verification |
+| `webhooks.constructEvent` | `processor/src/routes/stripe-payment.route.ts:223` | HMAC verification |
 | `webhookEndpoints.retrieve` / `.update` | `processor/src/connectors/actions.ts:52`, `:64` | post-deploy |
 
 ### Webhook Events Handled
@@ -89,8 +89,9 @@ The authoritative mapping is `business-rules/webhook-handling.md` and the regist
 
 Refunds carry the idempotency key `refund-{paymentId}-{amount}`
 (`processor/src/services/stripe-payment.service.ts:494`; `business-rules/refunds-reversals.md` Rule 5),
-recurring charges `charge-{installment}` (`:3306`). Duplicate creates are prevented in commercetools
-(reuse check plus a unique Payment key — `:853-858`).
+recurring charges `charge-{installment}` (`:3306`). The checkout create and the metadata update use
+`crypto.randomUUID()` (`:859`, `:1392`); capture and cancel send none (`:350`, `:389`). Duplicate
+creates are prevented in commercetools (reuse check plus a unique Payment key — `:853-858`).
 
 ### Other constraints
 
@@ -106,7 +107,7 @@ Stripe requires a domain association file at:
 /.well-known/apple-developer-merchantid-domain-association
 ```
 The processor serves this via `GET /applePayConfig`, returning the configured string verbatim
-(`processor/src/routes/stripe-payment.route.ts:419-422`); `STRIPE_APPLE_PAY_WELL_KNOWN` must hold the
+(`processor/src/routes/stripe-payment.route.ts:422-425`); `STRIPE_APPLE_PAY_WELL_KNOWN` must hold the
 file's contents (`processor/.env.template:37`).
 
 ## What this unit deliberately does NOT use

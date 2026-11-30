@@ -6,7 +6,8 @@ import {
   ErrorInvalidOperation,
 } from '@commercetools/connect-payments-sdk';
 
-// CommercetoolsRecurringPaymentJobService may not be available in all SDK versions
+// Local structural type for the SDK's recurring payment job service. The SDK exports and types it
+// (connect-payments-sdk >= 1.2.2, `CommercetoolsRecurringPaymentJobService`) and the processor wires it directly.
 type CommercetoolsRecurringPaymentJobService = {
   createRecurringPaymentJobIfApplicable: (params: {
     originPayment: { id: string; typeId: string };

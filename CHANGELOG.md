@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.4] - 2026-11-30
+
+### Changed
+
+- **`@commercetools/connect-payments-sdk` 1.2.2 → 1.5.0 (exact pin, processor)**, with its transitive `@commercetools/platform-sdk` 9.5.0 and `@commercetools/ts-client` 5.0.3. `@commercetools-backend/loggers` is aligned to the SDK's exact `27.11.4` (was `27.9.3`) so a single copy is installed.
+
+### Fixed
+
+- A cart that commercetools creates for each cycle of an existing Recurring Order (`origin: RecurringOrder`) is no longer treated as recurring when paid through the session flow, so it no longer creates a second recurring payment job or forces `setup_future_usage: off_session` / `payment_method_save`; this requires `@commercetools/connect-payments-sdk` 1.5.0 or later. The off-session cycle charge (`POST /operations/transactions`) is unchanged.
+
+### Security
+
+- The connector now requires a configured Stripe webhook signing secret: when `STRIPE_WEBHOOK_SIGNING_SECRET` is empty or a known placeholder value, `setupFastify` refuses to boot and the webhook route returns 400, so an event is only processed once its signature is confirmed. A real secret is never rejected.
+- All six session routes (`GET /customer/session`, `GET /payments`, `POST /confirmPayments/:id`, `GET /express-payment-data`, `GET /config-element/:paymentComponent`, `GET /operations/config`) require a commercetools session bound to a cart and return `401 Session is not active` when the session has no cart.
+- The processor's production dependencies are updated: the `minimatch` override moves to `^11.0.5`, and the lockfile takes `@fastify/static` 10.1.11 and `glob` 14.0.6.
+
 ## [1.5.3] - 2026-10-27
 
 ### Changed

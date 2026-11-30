@@ -6,9 +6,7 @@ const paymentService = new StripePaymentService({
   ctPaymentService: paymentSDK.ctPaymentService,
   ctOrderService: paymentSDK.ctOrderService,
   ctPaymentMethodService: paymentSDK.ctPaymentMethodService,
-  ctRecurringPaymentJobService: (paymentSDK as any).ctRecurringPaymentJobService || {
-    createRecurringPaymentJobIfApplicable: async () => null,
-  },
+  ctRecurringPaymentJobService: paymentSDK.ctRecurringPaymentJobService,
 });
 
 export const app = {

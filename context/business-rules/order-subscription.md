@@ -5,8 +5,8 @@ when it acts is in `order-payment-state.md` Rules 6, 7 and 9.
 
 ## Rule 1: The Subscription key is unique per deployment
 
-**What:** the Subscription key is the base `ct-connect-stripe-checkout-order-subscription` suffixed with
-the deployment's Pub/Sub topic name, sanitised to `[A-Za-z0-9_-]` and cut to 256 characters.
+**What:** the Subscription key is a fixed base suffixed with the deployment's Pub/Sub topic name,
+sanitised to `[A-Za-z0-9_-]` and cut to 256 characters.
 **Why:** several deployments share one commercetools project, and Connect provisions one topic per
 deployment, so the topic name is the uniqueness source.
 **Invariant:** every create and delete uses `buildSubscriptionKey(topicName)`.
