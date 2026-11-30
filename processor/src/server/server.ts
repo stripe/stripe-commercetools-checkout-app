@@ -4,7 +4,7 @@ import fastifyFormBody from '@fastify/formbody';
 import Fastify from 'fastify';
 import { randomUUID } from 'node:crypto';
 import { join } from 'path';
-import { config } from '../config/config';
+import { config, assertWebhookSigningSecretConfigured } from '../config/config';
 import { requestContextPlugin } from '../libs/fastify/context/context';
 import { errorHandler } from '../libs/fastify/error-handler';
 const rawBody = import('fastify-raw-body');
@@ -14,6 +14,10 @@ const rawBody = import('fastify-raw-body');
  * @returns
  */
 export const setupFastify = async () => {
+  // Fail closed before accepting any traffic — refuse to boot without a usable webhook
+  // signing secret, so a misconfigured deployment cannot run fail-open.
+  assertWebhookSigningSecretConfigured();
+
   // Create fastify server instance
   const server = Fastify({
     logger: {

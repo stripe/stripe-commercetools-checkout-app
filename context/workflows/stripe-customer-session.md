@@ -7,7 +7,7 @@
 ## Happy Path
 
 1. Enabler calls `GET /customer/session` with `X-Session-Id` — `enabler/src/payment-enabler/payment-enabler-mock.ts:433-444`
-2. Route calls `getCustomerSession`; `undefined` → 204, otherwise 200 — `processor/src/routes/stripe-payment.route.ts:47-67`
+2. Route calls `getCustomerSession`; `undefined` → 204, otherwise 200 — `processor/src/routes/stripe-payment.route.ts:50-70`
 3. Load the session cart; no `customerId` → `undefined` (204) — `processor/src/services/stripe-payment.service.ts:626-631`
 4. Load the commercetools customer; not found → `undefined` (204) — `processor/src/services/stripe-payment.service.ts:633-637,2969-2980`
 5. `retrieveOrCreateStripeCustomerId`: validate the saved id (exists, not deleted, `metadata.ct_customer_id` matches), else search Stripe by `metadata['ct_customer_id']` (UUID-checked), else `customers.create` — `processor/src/services/stripe-payment.service.ts:2852-2917`

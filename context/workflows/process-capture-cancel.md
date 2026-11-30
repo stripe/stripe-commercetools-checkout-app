@@ -9,8 +9,8 @@ Refund and reverse are in `process-refund-reversal.md`.
 
 ## Happy Path
 
-1. OAuth2 authentication and authority `manage_project` / `manage_checkout_payment_intents`; body is one action (`maxItems: 1`); `capturePayment` requires `amount` — `processor/src/routes/operation.route.ts:83-114`; `processor/src/dtos/operations/payment-intents.dto.ts:8-16,28-33,57-70`; prefix `/operations` — `processor/src/server/plugins/operation.plugin.ts:7-8`
-2. `modifyPayment` reads the CT Payment (`getPayment`) and dispatches the first action — `processor/src/services/abstract-payment.service.ts:136-172`
+1. OAuth2 authentication and authority `manage_project` / `manage_checkout_payment_intents`; body is one action (`maxItems: 1`); `capturePayment` requires `amount` — `processor/src/routes/operation.route.ts:86-117`; `processor/src/dtos/operations/payment-intents.dto.ts:8-16,28-33,57-70`; prefix `/operations` — `processor/src/server/plugins/operation.plugin.ts:8-9`
+2. `modifyPayment` reads the CT Payment (`getPayment`) and dispatches the first action — `processor/src/services/abstract-payment.service.ts:137-173`
 3. **Capture:** retrieves the PI from Stripe; requires `amountPlanned.centAmount`; `isPartialCapture = pi.amount_received + amount < amountPlanned` — `processor/src/services/stripe-payment.service.ts:323-335`
 4. A partial capture without `STRIPE_ENABLE_MULTI_OPERATIONS` throws inside the `try` (→ `rejected`, see Error Paths) — `processor/src/services/stripe-payment.service.ts:337-348`
 5. `paymentIntents.capture(piId, { amount_to_capture: amount, final_capture: false only when partial and multi-ops })` — `processor/src/services/stripe-payment.service.ts:350-356`
@@ -27,7 +27,7 @@ Refund and reverse are in `process-refund-reversal.md`.
 | Stripe capture fails (PI already captured/canceled, amount too high) | caught, logged, `rejected` | `processor/src/services/stripe-payment.service.ts:371-377` |
 | Stripe cancel fails (PI already canceled or succeeded) | caught, logged, `rejected` | `processor/src/services/stripe-payment.service.ts:399-405` |
 | Body missing `amount` on capture, or more than one action | rejected by the route schema | `processor/src/dtos/operations/payment-intents.dto.ts:8-16,57-70` |
-| Unknown action | `ErrorInvalidOperation('Operation not supported.')` | `processor/src/services/abstract-payment.service.ts:168-170` |
+| Unknown action | `ErrorInvalidOperation('Operation not supported.')` | `processor/src/services/abstract-payment.service.ts:169-171` |
 
 ## Notes
 

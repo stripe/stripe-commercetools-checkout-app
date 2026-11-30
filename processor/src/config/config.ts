@@ -367,3 +367,53 @@ for (const { message } of findRailSuppressionAtStartup({
 export const getConfig = () => {
   return config;
 };
+
+/**
+ * Guard against an empty or placeholder Stripe webhook signing secret.
+ *
+ * `stripeWebhookSigningSecret` defaults to `''` when the env var is absent. stripe-node then computes
+ * the webhook HMAC with that empty (publicly known) key and ACCEPTS a signature forged over it, so an
+ * unauthenticated caller could POST a forged event and write merchant payment state. A non-empty but
+ * public placeholder (a docs example / the connect.yaml template) is just as unsafe. We fail closed:
+ * refuse to boot (startup) and reject the webhook before verification (route).
+ */
+const WEBHOOK_SECRET_PLACEHOLDERS = new Set<string>([
+  'whsec_*****',
+  'whsec_...',
+  'whsec_test',
+  'whsec_xxx',
+  'whsec_placeholder',
+  'whsec_your_webhook_signing_secret',
+  // the value the connector ships in processor/.env.template — copying it verbatim must not boot fail-open
+  '[Webhook-secret-key]',
+]);
+
+export const isWebhookSigningSecretUsable = (secret: string | undefined | null): boolean => {
+  const value = (secret ?? '').trim();
+  if (value === '') return false;
+  if (WEBHOOK_SECRET_PLACEHOLDERS.has(value)) return false;
+  // masked, example, or bracketed-template values copied from the docs / .env.template / connect.yaml
+  // (e.g. "whsec_*****", "whsec_…", "whsec_...", "[Webhook-secret-key]") — no real Stripe secret
+  // contains these characters. '…' is the Unicode ellipsis published in adopter-guide.md.
+  if (
+    value.includes('*') ||
+    value.includes('...') ||
+    value.includes('…') ||
+    value.includes('[') ||
+    value.includes(']')
+  ) {
+    return false;
+  }
+  return true;
+};
+
+export const assertWebhookSigningSecretConfigured = (
+  secret: string | undefined | null = getConfig().stripeWebhookSigningSecret,
+): void => {
+  if (!isWebhookSigningSecretUsable(secret)) {
+    throw new Error(
+      'STRIPE_WEBHOOK_SIGNING_SECRET is missing or a placeholder. Refusing to start: a valid Stripe ' +
+        'webhook signing secret (whsec_...) is required to verify webhook authenticity.',
+    );
+  }
+};

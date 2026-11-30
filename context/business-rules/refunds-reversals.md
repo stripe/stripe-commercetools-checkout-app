@@ -85,7 +85,7 @@ On cards, a refund's created and succeeded are effectively simultaneous. On a ba
 
 **Invariant:** never write a `Refund` transaction from a refund event whose status is not `failed` or `canceled`. `processStripeEventRefundFailed()` rethrows on a failed write.
 
-**Implementation:** `processor/src/routes/stripe-payment.route.ts:335-362` (the `REFUND__UPDATED`/`REFUND__FAILED` case and its status check, `:355`); `processor/src/services/stripe-payment.service.ts:2682-2739` → `processStripeEventRefundFailed()` (rethrow `:2737`); the `metadata` argument at the `refunds.create` call site (`:492`).
+**Implementation:** `processor/src/routes/stripe-payment.route.ts:338-365` (the `REFUND__UPDATED`/`REFUND__FAILED` case and its status check, `:358`); `processor/src/services/stripe-payment.service.ts:2682-2739` → `processStripeEventRefundFailed()` (rethrow `:2737`); the `metadata` argument at the `refunds.create` call site (`:492`).
 
 ---
 
@@ -98,7 +98,7 @@ or `manage_checkout_payment_intents`.
 
 **Invariant:** the route's `preHandler` contains the OAuth2 hook and the authority hook.
 
-**Implementation:** `processor/src/routes/operation.route.ts:84-90`.
+**Implementation:** `processor/src/routes/operation.route.ts:87-93`.
 
 ---
 
@@ -109,11 +109,11 @@ those methods — are caught and returned as `{ outcome: REJECTED, pspReference:
 `reversePayment` is the exception: with nothing to reverse it **throws** `ErrorInvalidOperation`.
 
 **HTTP status:** `POST /operations/payment-intents/:id` answers **200** with the returned outcome,
-`rejected` included (`processor/src/routes/operation.route.ts:107-112`). Only a throw reaches a non-2xx:
+`rejected` included (`processor/src/routes/operation.route.ts:110-115`). Only a throw reaches a non-2xx:
 the global error handler (`processor/src/server/server.ts:37`;
 `processor/src/libs/fastify/error-handler.ts:25-26,49-59`) answers with the error's own status, which for
-`ErrorInvalidOperation` is **400** (`InvalidOperation`, connect-payments-sdk 1.2.2) — the reverse with nothing
-to reverse, or an unsupported action (`processor/src/services/abstract-payment.service.ts:169`).
+`ErrorInvalidOperation` is **400** (`InvalidOperation`, connect-payments-sdk 1.5.0) — the reverse with nothing
+to reverse, or an unsupported action (`processor/src/services/abstract-payment.service.ts:170`).
 
 **Why:** the checkout payment-intents API expects an outcome for every operation.
 

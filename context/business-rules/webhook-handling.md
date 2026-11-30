@@ -12,12 +12,13 @@ cancellation) are reflected in CT.
 
 **What:** Every POST to `/stripe/webhooks` is verified using `stripe.webhooks.constructEvent()` with `STRIPE_WEBHOOK_SIGNING_SECRET` inside the route handler. The `StripeHeaderAuthHook` pre-handler runs first and confirms that the `stripe-signature` header is present; the cryptographic verification is in the route handler.
 
-**Invariant:** If signature verification fails inside the handler, the request is rejected immediately with 400 and no event is processed — no `switch (event.type)` branch is reachable without a successful `constructEvent`.
+**Invariant:** If signature verification fails inside the handler, the request is rejected immediately with 400 and no event is processed — no `switch (event.type)` branch is reachable without a successful `constructEvent`. An empty or placeholder signing secret is rejected with 400 before `constructEvent`, and the server refuses to boot in that state.
 
 **Implementation:**
 
 - Header presence check: `processor/src/libs/fastify/hooks/stripe-header-auth.hook.ts:4-13` → `StripeHeaderAuthHook.authenticate()` (the check is `:7`)
-- Cryptographic verification: `processor/src/routes/stripe-payment.route.ts:207-255` → `stripeWebhooksRoutes` handler — calls `stripeApi().webhooks.constructEvent(rawBody, signature, stripeWebhookSigningSecret)` (`:219-224`) and returns 400 on failure (`:254`). The failure log carries `errorType` and `errorMessage` only, never the error object.
+- Empty/placeholder-secret guard: `processor/src/routes/stripe-payment.route.ts:224-227` → rejects with 400 before `constructEvent` when `isWebhookSigningSecretUsable` is false.
+- Cryptographic verification: `processor/src/routes/stripe-payment.route.ts:212-266` → `stripeWebhooksRoutes` handler — calls `stripeApi().webhooks.constructEvent(rawBody, signature, stripeWebhookSigningSecret)` (`:232-236`) and returns 400 on failure (`:266`). The failure log carries `errorType` and `errorMessage` only, never the error object.
 
 ---
 
@@ -27,7 +28,7 @@ cancellation) are reflected in CT.
 
 **Invariant:** Processing happens within the request lifecycle. There is no queue or background job.
 
-**Implementation:** `processor/src/routes/stripe-payment.route.ts:257-385` → `stripeWebhooksRoutes` handler — `await opts.paymentService.processStripeEvent(event)` (and friends) runs first, `reply.status(200).send()` is the final statement (`:385`).
+**Implementation:** `processor/src/routes/stripe-payment.route.ts:269-397` → `stripeWebhooksRoutes` handler — `await opts.paymentService.processStripeEvent(event)` (and friends) runs first, `reply.status(200).send()` is the final statement (`:397`).
 
 ---
 
@@ -60,7 +61,7 @@ cancellation) are reflected in CT.
 
 **Invariant:** The converter always produces the same output for the same input event. Never conditionally change the transaction type based on prior CT state.
 
-**Implementation:** `processor/src/services/converters/stripeEventConverter.ts:263-386` → `populateTransactions()`. The router in `processor/src/routes/stripe-payment.route.ts:257-383` dispatches each event type to either `processStripeEvent()`, `processStripeEventRefunded()` (multi-ops `charge.refunded`), or `processStripeEventMultipleCaptured()` (multi-ops `charge.updated`).
+**Implementation:** `processor/src/services/converters/stripeEventConverter.ts:263-386` → `populateTransactions()`. The router in `processor/src/routes/stripe-payment.route.ts:269-395` dispatches each event type to either `processStripeEvent()`, `processStripeEventRefunded()` (multi-ops `charge.refunded`), or `processStripeEventMultipleCaptured()` (multi-ops `charge.updated`).
 
 ---
 
@@ -72,7 +73,7 @@ cancellation) are reflected in CT.
 
 **Invariant:** When multi-operations is enabled, always use the enhanced refund handler. Never use the cumulative `amount_refunded` field for individual refund transactions.
 
-**Implementation:** `processor/src/routes/stripe-payment.route.ts:363-371` (dispatcher branch on `stripeEnableMultiOperations`) and `processor/src/services/stripe-payment.service.ts:2741-2796` → `processStripeEventRefunded()` (refund lookup `:2746-2752`, per-refund amount `:2760-2767`) vs `processStripeEvent()`.
+**Implementation:** `processor/src/routes/stripe-payment.route.ts:375-383` (dispatcher branch on `stripeEnableMultiOperations`) and `processor/src/services/stripe-payment.service.ts:2741-2796` → `processStripeEventRefunded()` (refund lookup `:2746-2752`, per-refund amount `:2760-2767`) vs `processStripeEvent()`.
 
 > Same invariant, seen from the refund side: `multi-operations.md` Rule 4.
 
@@ -86,7 +87,7 @@ cancellation) are reflected in CT.
 
 **Invariant:** Always check `ctPaymentMethodService.getByTokenValue({ customerId, paymentInterface, tokenValue })` before calling `ctPaymentMethodService.save()`. If the token exists, return the existing record and skip the save.
 
-**Implementation:** `processor/src/services/stripe-payment.service.ts:3726-3769` → `savePaymentMethodIfNew()` (lookup `:3731-3743`, save `:3755-3760`; an `ErrorResourceNotFound` from the lookup means "absent", any other error is rethrown), called from `storePaymentMethod()` (`:2606-2660`). The dispatcher in `processor/src/routes/stripe-payment.route.ts:271` calls `storePaymentMethod` for both `payment_intent.succeeded` and `charge.succeeded`. It skips when the event carries no `ct_customer_id` or the Stripe method has no customer (`:2611-2626`).
+**Implementation:** `processor/src/services/stripe-payment.service.ts:3726-3769` → `savePaymentMethodIfNew()` (lookup `:3731-3743`, save `:3755-3760`; an `ErrorResourceNotFound` from the lookup means "absent", any other error is rethrown), called from `storePaymentMethod()` (`:2606-2660`). The dispatcher in `processor/src/routes/stripe-payment.route.ts:283` calls `storePaymentMethod` for both `payment_intent.succeeded` and `charge.succeeded`. It skips when the event carries no `ct_customer_id` or the Stripe method has no customer (`:2611-2626`).
 
 ---
 
@@ -106,7 +107,7 @@ cancellation) are reflected in CT.
 
 **Invariant:** For every member of `ASYNC_PENDING_EVENTS`: never write a duplicate `Pending`; the `catch` of `processStripeEvent` rethrows exactly when the event type is a member; never take the amount from `amount_received`. For `requires_action` specifically: never write a CT transaction for a payment method other than bank transfer. For `partially_funded`: never write a transaction at all.
 
-**Implementation:** `processor/src/connectors/actions.ts:65-86` (`enabled_events`); `processor/src/routes/stripe-payment.route.ts:280-331` (the merged `requires_action`/`partially_funded` case and its predicate, `:324-329`); `processor/src/services/stripe-payment.service.ts` → `ASYNC_PENDING_EVENTS` (`:84-87`), `ZERO_TRANSACTION_PERSIST_EVENTS` (`:98`), `processStripeEvent()` (dedup `:2040-2045`, zero-transaction persist `:2047-2065`, rethrow `:2117-2119`), `isRedundantAsyncPendingEvent()` (`:2134-2157`), confirm-side dedup `writeAsyncSettlementPendingAuthorization()` (`:1755-1780`); `processor/src/utils.ts:84-87` → `isBankTransferNextAction()`; `processor/src/services/converters/stripeEventConverter.ts` (`case PAYMENT_INTENT__PROCESSING` `:289-301`, `case PAYMENT_INTENT__REQUIRED_ACTION` `:303-327`, `case PAYMENT_INTENT__PARTIALLY_FUNDED` `:328-336`).
+**Implementation:** `processor/src/connectors/actions.ts:65-86` (`enabled_events`); `processor/src/routes/stripe-payment.route.ts:292-343` (the merged `requires_action`/`partially_funded` case and its predicate, `:336-341`); `processor/src/services/stripe-payment.service.ts` → `ASYNC_PENDING_EVENTS` (`:84-87`), `ZERO_TRANSACTION_PERSIST_EVENTS` (`:98`), `processStripeEvent()` (dedup `:2040-2045`, zero-transaction persist `:2047-2065`, rethrow `:2117-2119`), `isRedundantAsyncPendingEvent()` (`:2134-2157`), confirm-side dedup `writeAsyncSettlementPendingAuthorization()` (`:1755-1780`); `processor/src/utils.ts:84-87` → `isBankTransferNextAction()`; `processor/src/services/converters/stripeEventConverter.ts` (`case PAYMENT_INTENT__PROCESSING` `:289-301`, `case PAYMENT_INTENT__REQUIRED_ACTION` `:303-327`, `case PAYMENT_INTENT__PARTIALLY_FUNDED` `:328-336`).
 
 ---
 
@@ -121,7 +122,7 @@ cancellation) are reflected in CT.
 
 **Invariant:** `convert()` must never be called for `customer_cash_balance_transaction.created` (its route case calls only `logCustomerCashBalanceTransaction`). A refund event must never write a CT transaction unless its `status` is `failed` or `canceled` (`processStripeEventRefundFailed` is called only then).
 
-**Implementation:** `processor/src/routes/stripe-payment.route.ts:179-205` → `logCustomerCashBalanceTransaction()` (error level `:200-202`), its case `:332-334`, and the `REFUND__UPDATED`/`REFUND__FAILED` case `:335-362` (status gate `:355`); `processor/src/services/stripe-payment.service.ts:2682-2739` → `processStripeEventRefundFailed()`; `processor/src/services/converters/stripeEventConverter.ts:30-32` → the guard at the top of `convert()`.
+**Implementation:** `processor/src/routes/stripe-payment.route.ts:182-208` → `logCustomerCashBalanceTransaction()` (error level `:203-205`), its case `:344-346`, and the `REFUND__UPDATED`/`REFUND__FAILED` case `:347-374` (status gate `:367`); `processor/src/services/stripe-payment.service.ts:2682-2739` → `processStripeEventRefundFailed()`; `processor/src/services/converters/stripeEventConverter.ts:30-32` → the guard at the top of `convert()`.
 
 ---
 

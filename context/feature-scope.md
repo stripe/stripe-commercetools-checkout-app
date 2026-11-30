@@ -1,4 +1,4 @@
-# Feature Scope — ct-connect-stripe-checkout
+# Feature Scope
 
 What this connector does, traced to the entry point that does it, and what it does not. Answer "not in
 scope for this connector" from the **Out of Scope** section rather than from general Stripe knowledge.
@@ -24,7 +24,7 @@ scope for this connector" from the **Out of Scope** section rather than from gen
 
 | Capability | How | File |
 | --- | --- | --- |
-| Create the payment | `GET /payments` creates a Stripe PaymentIntent and a CT Payment with an `Authorization/Initial`, adds it to the cart, stamps `metadata.ct_payment_id`, returns `{sClientSecret, paymentReference, merchantReturnUrl, cartId, billingAddress?}` | `processor/src/routes/stripe-payment.route.ts:74`; `processor/src/services/stripe-payment.service.ts:750-961` |
+| Create the payment | `GET /payments` creates a Stripe PaymentIntent and a CT Payment with an `Authorization/Initial`, adds it to the cart, stamps `metadata.ct_payment_id`, returns `{sClientSecret, paymentReference, merchantReturnUrl, cartId, billingAddress?}` | `processor/src/routes/stripe-payment.route.ts:77`; `processor/src/services/stripe-payment.service.ts:750-961` |
 | Reuse instead of duplicate | A repeated `GET /payments` reuses the cart's active payment when amount, currency and PaymentIntent configuration match; a PaymentIntent already in progress answers an error instead of a second charge | `processor/src/services/stripe-payment.service.ts:1203-1352`, `:1054` (`business-rules/payment-lifecycle.md` Rules 13-14) |
 | Confirm gate | `POST /confirmPayments/:id` checks that the cart references the payment, the PaymentIntent status, `metadata.ct_payment_id`, `metadata.cart_id`, amount and currency; answers 200 `approved`, 202 `pending` or 400 `rejected` | `processor/src/services/stripe-payment.service.ts:1547-1667`, `:1687-1737` (`business-rules/payment-lifecycle.md` Rule 2) |
 | Guest checkout | `GET /customer/session` answers 204 when the cart has no customer; the Payment Element runs without customer options | `processor/src/services/stripe-payment.service.ts:628` |
@@ -53,9 +53,9 @@ has no per-method code except where listed.
 | Method | Behaviour | File |
 | --- | --- | --- |
 | Cards, wallets | Synchronous; confirm gate books `Authorization/Success`; `payment_intent.succeeded` books `Charge/Success` | `processor/src/services/stripe-payment.service.ts:1658-1667`; `processor/src/services/converters/stripeEventConverter.ts` |
-| 3DS / SCA | Resolved client-side by Stripe.js with `redirect: 'if_required'`; `requires_action` writes no transaction for a card, but drives the order to `Pending` | `enabler/src/dropin/dropin-embedded.ts:156-168`; `processor/src/routes/stripe-payment.route.ts:322-327` |
+| 3DS / SCA | Resolved client-side by Stripe.js with `redirect: 'if_required'`; `requires_action` writes no transaction for a card, but drives the order to `Pending` | `enabler/src/dropin/dropin-embedded.ts:156-168`; `processor/src/routes/stripe-payment.route.ts:325-330` |
 | EU bank transfer (`customer_balance`) | `requires_action` with bank-transfer instructions books `Authorization/Pending`; settlement later books `Charge/Success` and promotes the authorization. `euBankTransferCountry` pins the IBAN country (DE/FR/IE/NL) for EUR carts — it does not enable the rail | `processor/src/mappers/bank-transfer-mapper.ts:22`, `:66-79`; `business-rules/payment-behavior-rules.md` Rules 6-8 |
-| Bank transfer instalments (`partially_funded`) | No transaction: a partial `Charge` would recognise money still in the cash balance, and a `Pending` would add nothing | `processor/src/services/stripe-payment.service.ts:2047-2056`; `processor/src/routes/stripe-payment.route.ts:324` |
+| Bank transfer instalments (`partially_funded`) | No transaction: a partial `Charge` would recognise money still in the cash balance, and a `Pending` would add nothing | `processor/src/services/stripe-payment.service.ts:2047-2056`; `processor/src/routes/stripe-payment.route.ts:327` |
 | Async settlement (crypto, stablecoin, ACH-style) | `processing` books `Authorization/Pending` at `pi.amount`, deduped; confirm answers 202; finalised on `succeeded`. Requirements for crypto to appear are in `workflows/process-async-settlement.md` | `processor/src/services/stripe-payment.service.ts:1653`, `:1755-1779` |
 | ACH direct debit (`us_bank_account`) | No dedicated code; works through the async-settlement, `requires_action` and `payment_failed` paths. The measured outcome per case is in `business-rules/order-payment-state.md` Rule 6 | — |
 
@@ -68,18 +68,17 @@ has no per-method code except where listed.
 | Refund, full or partial | `refundPayment`, key `refund-{paymentId}-{amount}`; answers `RECEIVED` — the final state arrives by webhook | `:419-569` (`business-rules/refunds-reversals.md` Rules 3, 5) |
 | Multiple refunds | Warned without multi-operations; tracked per refund with it | `:433`; `business-rules/multi-operations.md` Rule 4 |
 | Reverse | Refunds the full amount when charged, cancels when only authorized; refuses a payment that already has a refund | `:580-617` (`business-rules/refunds-reversals.md` Rule 2) |
-| Failure reporting | Every operation failure returns 200 `REJECTED` and writes nothing | `processor/src/services/abstract-payment.service.ts:136-172` |
+| Failure reporting | Every operation failure returns 200 `REJECTED` and writes nothing | `processor/src/services/abstract-payment.service.ts:137-173` |
 | Health and components | `GET /operations/status`, `GET /operations/payment-components` (`dropin: embedded`, `express: dropin`) | `processor/src/services/stripe-payment.service.ts:232-310` |
 
 ## 5. Recurring off-session charges
 
 | Capability | How | File |
 | --- | --- | --- |
-| Charge an installment | `POST /operations/transactions` (OAuth2 + `manage_checkout_transactions`) charges the customer's saved method off-session, confirmed immediately, automatic capture, no redirects; answers 201 with `Completed`, `Pending` or `Failed` | `processor/src/routes/operation.route.ts:118`; `processor/src/services/stripe-payment.service.ts:3048-3380` |
+| Charge an installment | `POST /operations/transactions` (OAuth2 + `manage_checkout_transactions`) charges the customer's saved method off-session, confirmed immediately, automatic capture, no redirects; answers 201 with `Completed`, `Pending` or `Failed` | `processor/src/routes/operation.route.ts:121`; `processor/src/services/stripe-payment.service.ts:3048-3380` |
 | Idempotency | The installment id is the `Payment.key` and the Stripe key `charge-{installmentId}`; a resolved installment is returned, not charged again | `:3147-3151`, `:3306` (`business-rules/recurring-charges.md` Rules 1, 5-6) |
 | Ownership | The cart must have a customer; the saved method must belong to the resolved Stripe customer | `:3071`, `:3557-3579` (Rules 2, 7-8) |
 | Amount | Always the cart amount; a smaller requested amount is validated and ignored | `:3101-3119` |
-| Saving the method in the first place | A recurring cart forces `setup_future_usage: off_session` on its checkout payment | `:684-687`, `:782` |
 
 ## 6. Webhook-driven Payment updates
 

@@ -1,4 +1,4 @@
-# ct-connect-stripe-checkout — Host Integration
+# Host Integration
 
 > Who this is for: developers of an application that embeds this connector's payment component
 > (a storefront, or commercetools Checkout configured by you) and therefore has to create carts,
@@ -25,7 +25,7 @@ that date; it is not visible in this code and can expire. Anything that could no
 | **E. Direct: Express with a session** | As D, then `createExpressBuilder('dropin')` → `build(ExpressOptions)` → `mount()` | host browser | unknown | **Only this repository's own documentation claims it:** `enabler/README.md:41`, `:45-55`; dev page `enabler/index.html:694-766`. The platform text cited for D does not mention Express, and the Express options are "shaped for commercetools Checkout" (`payment-enabler.ts:415-418`). The code implements it; nothing outside the repository says it is a supported use (§7) |
 | **F. Direct: Express before a session exists** (e.g. product page) | `new Enabler({ processorUrl })` with no `sessionId`; the enabler calls `POST /express-config`; the host creates cart and session inside `onPayButtonClick` | host browser — the only path where an unauthenticated browser call reaches the processor | unknown | **Only this repository's own documentation claims it:** `enabler/README.md:41`. Implemented at `enabler/src/payment-enabler/payment-enabler-mock.ts:236-238`, `:311-355`; nothing outside the repository says it is a supported use (§7) |
 | **G1. Host browser calls the processor's HTTP endpoints without the enabler** (own Stripe.js code) | `x-session-id` requests to `/config-element/payment`, `/payments`, `/confirmPayments/:id` from your page | host browser | works-unsupported | The session routes answer any origin (`processor/src/server/server.ts:40-43`, `origin: '*'`). They are documented in `processor/README.md:181-452`, but as called "from Checkout UI" (`processor/README.md:2`). Nothing states a contract for other callers, and Stripe Elements must be initialised with values that match the PaymentIntent the processor creates (capture method, `setup_future_usage`, amount) — §3.15 lists what the enabler does with Stripe.js that you would then have to do |
-| **G2. Host backend calls the processor's session endpoints** | The same `x-session-id` requests server-side: reading `/config-element/payment` or `/operations/config` (§2.4), or `POST /confirmPayments/:id` from a return-page handler (§5.4) | host backend | works-unsupported | Same basis as G1: the session hook does not distinguish callers (`processor/src/routes/stripe-payment.route.ts:51,77,99,397`; `processor/src/routes/operation.route.ts:38`), and no document states a contract for server-side callers |
+| **G2. Host backend calls the processor's session endpoints** | The same `x-session-id` requests server-side: reading `/config-element/payment` or `/operations/config` (§2.4), or `POST /confirmPayments/:id` from a return-page handler (§5.4) | host backend | works-unsupported | Same basis as G1: the session hook does not distinguish callers (`processor/src/routes/stripe-payment.route.ts:54,80,102,400`; `processor/src/routes/operation.route.ts:41`), and no document states a contract for server-side callers |
 
 **Not paths:** `createComponentBuilder(type)` throws for every type — its supported list is empty
 (`enabler/src/payment-enabler/payment-enabler-mock.ts:194-209`). The `hpp` drop-in is commented out
@@ -111,7 +111,7 @@ Resolve the deployment's connector tag to a commit and compare it with the commi
 describes (stated by the edition stamp, if this context is consumed as a published edition); differences confined to `context/` and `CLAUDE.md` files do not change
 runtime behaviour. `GET /operations/status`
 returns a `version` and SDK versions (`processor/src/dtos/operations/status.dto.ts:30-43`) but
-requires a Merchant Center JWT (`processor/src/routes/operation.route.ts:51-55`), so a storefront
+requires a Merchant Center JWT (`processor/src/routes/operation.route.ts:54-58`), so a storefront
 cannot call it.
 
 ### 2.4 Reading the deployed settings, and changing them
@@ -286,7 +286,7 @@ https://docs.commercetools.com/checkout/installing-checkout, unless noted.
   ```
   `id` is what `new Enabler({ sessionId })` takes and what the enabler sends as `x-session-id`.
   The processor defines readers for `cartId`, `allowedPaymentMethods`, `paymentInterface`, `processorUrl`,
-  `merchantReturnUrl` and `checkoutTransactionItemId` on the session principal (`processor/src/libs/fastify/context/context.ts:42-71`);
+  `merchantReturnUrl` and `checkoutTransactionItemId` on the session principal (`processor/src/libs/fastify/context/context.ts:47-82`);
   only `cartId`, `merchantReturnUrl` and `checkoutTransactionItemId` are ever called (§4.14).
 - **Errors:** non-2xx → no session; `enabler/dev-utils/session.js:56-58` throws "Not able to create session".
 - **Security:** verify the cart belongs to the requesting shopper before creating a session for it
@@ -356,9 +356,9 @@ https://docs.commercetools.com/checkout/installing-checkout, unless noted.
 #### 3.14 `GET /applePayConfig`
 - **To:** `{processorUrl}/applePayConfig` · **From:** whatever serves your `/.well-known/apple-developer-merchantid-domain-association`
 - **Auth:** none — the endpoint stands in for a public domain-association file. The route registers no `preHandler`
-  (`processor/src/routes/stripe-payment.route.ts:418-421`).
+  (`processor/src/routes/stripe-payment.route.ts:421-424`).
 - **Request:** `GET /applePayConfig`.
-- **Response:** 200, the configured `STRIPE_APPLE_PAY_WELL_KNOWN` string verbatim; default `mockWellKnown` (`processor/src/routes/stripe-payment.route.ts:419-422`; `processor/src/config/config.ts:258`).
+- **Response:** 200, the configured `STRIPE_APPLE_PAY_WELL_KNOWN` string verbatim; default `mockWellKnown` (`processor/src/routes/stripe-payment.route.ts:422-425`; `processor/src/config/config.ts:258`).
 - **How it was meant to work:** the connector's README tells the storefront to redirect its well-known
   path to this endpoint (`enabler/README.md:11-15`). Note that `connect.yaml:86` gives a **URL** as the
   example value while `processor/.env.template:37` asks for the file **contents**; the endpoint
@@ -387,13 +387,17 @@ Errors thrown inside the processor are serialised by `processor/src/libs/fastify
 - A Stripe API failure keeps Stripe's HTTP status and `code` (`processor/src/clients/stripe.client.ts:19-27`,
   `processor/src/errors/stripe-api.error.ts:14-22`). The example's message text is illustrative.
 - An authentication failure (missing, unknown or unusable session) adds `error` and
-  `error_description` (`error-handler.ts:35-47`). The status code and messages come from
-  `@commercetools/connect-payments-sdk` 1.2.2 and are not visible in this repository (§7).
+  `error_description` (`error-handler.ts:35-47`). A session the SDK cannot use answers
+  `401 Session is not active`, code `invalid_token` (`@commercetools/connect-payments-sdk` 1.5.0,
+  `security/authn/session-header-authn-manager.js:31`, `errorx/errorx.js:65-73`). A session that is valid
+  but not bound to a cart is rejected with the same 401 on all six session routes before any handler runs
+  (`processor/src/libs/fastify/context/context.ts:42-56`, `processor/src/libs/fastify/hooks/cart-bound-session.hook.ts`).
+  This connector always receives a cart id, so this is a defensive check, not a flow a host has to handle.
 - Any other exception becomes 500 `Internal server error.` (`error-handler.ts:32`).
 
 #### 3.7 `GET /operations/config`
 - **To:** `{processorUrl}/operations/config` · **From:** enabler (browser); you may call it to read settings
-- **Auth:** `X-Session-Id: <sessionId>` (`processor/src/routes/operation.route.ts:35-49`)
+- **Auth:** `X-Session-Id: <sessionId>` (`processor/src/routes/operation.route.ts:38-52`)
 - **Request:** `GET /operations/config` with the header; no body.
 - **Response** (`processor/src/dtos/operations/config.dto.ts:6-18`; `stripe-payment.service.ts:213-222`):
   ```json
@@ -421,17 +425,17 @@ Errors thrown inside the processor are serialised by `processor/src/libs/fastify
 - **To:** `{processorUrl}/customer/session` · **From:** enabler during setup (`…-mock.ts:433-444`)
 - **Auth:** `X-Session-Id`
 - **Request:** `GET /customer/session`.
-- **Response:** 204 for a cart without `customerId` (`processor/src/routes/stripe-payment.route.ts:59-65`;
+- **Response:** 204 for a cart without `customerId` (`processor/src/routes/stripe-payment.route.ts:62-68`;
   `stripe-payment.service.ts:626-631`); otherwise 200
   `{ "stripeCustomerId": "cus_…", "ephemeralKey": "ek_…", "sessionId": "cuss_…_secret_…" }`.
   For a logged-in customer the processor finds or **creates** a Stripe customer and stores its id on the
-  commercetools customer (`stripe-payment.service.ts:2852-2935`). Attach `customerId` only for the logged-in customer who owns the cart.
+  commercetools customer (`stripe-payment.service.ts:2852-2935`). Attach `customerId` only for the logged-in customer.
 - **Errors:** session errors per the envelope.
 
 #### 3.10 `GET /payments` — creates the PaymentIntent, or returns the cart's open one
 - **To:** `{processorUrl}/payments` · **From:** enabler — on `submit()` (deferred), at setup (`pi_first`), or on Express confirm
 - **Auth:** `x-session-id`; Express adds `x-express-checkout: true` and, when a Stripe customer was resolved at setup, `x-express-customer-session: true` (`enabler/src/express/dropin-express.ts:590-602`)
-- **Request:** `GET /payments` with headers; no body, no query (`processor/src/routes/stripe-payment.route.ts:74-91`).
+- **Request:** `GET /payments` with headers; no body, no query (`processor/src/routes/stripe-payment.route.ts:77-94`).
 - **Response** (`processor/src/dtos/stripe-payment.dto.ts:32-38`; `stripe-payment.service.ts:955-961`):
   ```json
   { "sClientSecret": "pi_3Q…_secret_…", "paymentReference": "7c1d…-ct-payment-id",
@@ -483,7 +487,7 @@ Errors thrown inside the processor are serialised by `processor/src/libs/fastify
 
   { "paymentIntent": "pi_3Q…" }
   ```
-- **Response** (`processor/src/routes/stripe-payment.route.ts:116-143`):
+- **Response** (`processor/src/routes/stripe-payment.route.ts:119-146`):
   - `200 { "outcome": "approved" }` — PaymentIntent `succeeded` or `requires_capture`; writes `Authorization/Success` (`stripe-payment.service.ts:1658-1669`)
   - `202 { "outcome": "pending" }` — `processing`, or a bank transfer awaiting funds; writes `Authorization/Pending` (`:1653-1656`)
   - `400 { "outcome": "rejected", "error": "Payment confirmation failed" }` — the session cart does not reference the Payment (`:1572`, `:1686-1695`), Stripe unreachable, any other status, `metadata.ct_payment_id` ≠ path id or `metadata.cart_id` ≠ session cart (`:1712-1738`), amount or currency ≠ `amountPlanned` (`:1572-1630`). A 200 means the Payment is on the session cart and its PaymentIntent was created for that cart
@@ -515,7 +519,7 @@ Errors thrown inside the processor are serialised by `processor/src/libs/fastify
 
   {}
   ```
-- **Response:** same shape as §3.7 (`processor/src/routes/stripe-payment.route.ts:433-447`).
+- **Response:** same shape as §3.7 (`processor/src/routes/stripe-payment.route.ts:436-450`).
 - **Errors:** `403 { "error": "Forbidden", "message": "CORS origin not allowed." }` → the enabler throws "Unauthorized error fetching express config" from `createExpressBuilder` (`…-mock.ts:319-324`).
 
 #### 3.15 Stripe.js — what the enabler calls on Stripe
@@ -1045,7 +1049,7 @@ what was charged (a cart changed after payment, a discount applied after the cha
 | Card / wallet, `automatic` capture | right on `onComplete(true)` — before the `succeeded` webhook has written `Charge/Success` | **none, permanently**: the subscriber sees only `Authorization/Success` (*auth-without-charge*), and the later webhook is not "owned" (*ownership*) | Either wait until the Payment shows `Charge/Success` (poll §3.5), then create the order — the subscriber writes `Paid`; or create it at once and write `Paid` yourself (§3.6) when `Charge/Success` appears |
 | Card / wallet, `automatic` capture | after `Charge/Success` is on the Payment | `Paid` (subscriber), if the charges cover the order total (*Coverage* above) | This is the timing commercetools Checkout produced in measurements (333–877 ms after `Charge/Success`, `order-subscriber/src/guard.ts:135-142`) |
 | `manual` capture | any time | none — deliberately (*auth-without-charge*) | Set it yourself if you need one (`BalanceDue` is out of the connector's scope, `order-subscriber/src/guard.ts:148-155`) |
-| Bank transfer / crypto (drop-in `onComplete(false)`) | on the pending signal | `Pending` (subscriber); later `Paid` by the processor, because the Payment has `Authorization/Pending` (*ownership*), if the settled amount covers the order (*Coverage* above) | Create the order on pending, as Checkout does (`stripe-payment.service.ts:2235-2238`). The cart stays mutable meanwhile (`processor/src/routes/stripe-payment.route.ts:299-305`) |
+| Bank transfer / crypto (drop-in `onComplete(false)`) | on the pending signal | `Pending` (subscriber); later `Paid` by the processor, because the Payment has `Authorization/Pending` (*ownership*), if the settled amount covers the order (*Coverage* above) | Create the order on pending, as Checkout does (`stripe-payment.service.ts:2235-2238`). The cart stays mutable meanwhile (`processor/src/routes/stripe-payment.route.ts:302-308`) |
 | Declined | — | — | Do not create an order; the shopper retries on the same cart and session. The declined PaymentIntent is back in `requires_payment_method`, so the retry reuses it and its Payment unless the amount or configuration changed (§3.10) |
 | Redirect-based | after the return page established the result | as the rows above, by the final transaction | §5.4 |
 
@@ -1096,7 +1100,7 @@ URL on every path — **it governs every payment**, not only redirects.
   value is the only one documented.
 - **This connector's side.** Its "return URL set at install" is `MERCHANT_RETURN_URL`
   (`connect.yaml:90-92`). Its only other input is the session principal's `merchantReturnUrl`, which
-  wins when present (`processor/src/libs/fastify/context/context.ts:68-71`;
+  wins when present (`processor/src/libs/fastify/context/context.ts:79-82`;
   `processor/src/services/stripe-payment.service.ts:779`). Checkout creates the sessions the connector
   sees (§1), so the principal value is where an Application override would have to arrive.
 - **Observed, not documented:** on path A, Checkout supplies a valid principal `merchantReturnUrl`.
@@ -1193,8 +1197,9 @@ whether Checkout emits them for payments processed by this connector was not tes
 - **Session lifetime and state rules** — the only evidence is an example `expiryAt` one hour
   after `createdAt`; no policy is documented on the pages read (reuse while valid, and a new session
   after `expired_session`, are documented — §3.2.1). What the processor answers for an
-  expired session (status code, message) is defined inside `@commercetools/connect-payments-sdk` 1.2.2,
-  which is not installed in this repository. The Sessions API's error responses, and its call for
+  expired session is the SDK's `401 Session is not active` (§3, *Common processor error envelope*; connect-payments-sdk 1.5.0,
+  now installed under `processor/node_modules`); which condition the SDK treats as expired was not
+  traced. The Sessions API's error responses, and its call for
   attaching a cart to an existing session (Express on a product page, §4.11), were not found on the pages read.
 - **Paths D–F: whether `metadata.processorUrl` / `allowedPaymentMethods` are required or validated** by the
   Sessions API or the SDK's session hook for a non-Checkout session, and whether `applicationKey` is

@@ -96,9 +96,9 @@ question, and there the answer is still bank-transfer-only.
 axis must never be routed through that predicate, and the transaction axis must never skip it. In
 the `requires_action` case the reflection call is unconditional and precedes the predicate.
 
-**Implementation:** `processor/src/routes/stripe-payment.route.ts:280-331` — the
-`reflectOrderPaymentStateBestEffort()` call (`:322`) sits **above** the
-`if (!isBankTransferNextAction(...))` guard (`:324`) in the merged
+**Implementation:** `processor/src/routes/stripe-payment.route.ts:283-334` — the
+`reflectOrderPaymentStateBestEffort()` call (`:325`) sits **above** the
+`if (!isBankTransferNextAction(...))` guard (`:327`) in the merged
 `requires_action`/`partially_funded` case. Predicate: `processor/src/utils.ts:84-87`.
 
 ---
@@ -249,12 +249,12 @@ nothing.
 
 **Why:** ownership signal 2 (Rule 2) reads the `Authorization/Pending` that `processStripeEvent()` →
 `transitionPendingAuthorizationToSuccess()` flips to `Success` on `payment_intent.succeeded`
-(`processor/src/routes/stripe-payment.route.ts:261-267`; `stripe-payment.service.ts:2467-2470`).
+(`processor/src/routes/stripe-payment.route.ts:264-270`; `stripe-payment.service.ts:2467-2470`).
 
 **Invariant:** in each case block of the webhook route, the reflection call precedes `processStripeEvent`.
 
-**Implementation:** `processor/src/routes/stripe-payment.route.ts:268-269` (`succeeded`/`charge.succeeded`),
-`:277-278` (`processing`/`canceled`/`payment_failed`), `:322-329` (`requires_action`/`partially_funded`).
+**Implementation:** `processor/src/routes/stripe-payment.route.ts:271-272` (`succeeded`/`charge.succeeded`),
+`:280-281` (`processing`/`canceled`/`payment_failed`), `:325-332` (`requires_action`/`partially_funded`).
 
 ---
 
@@ -276,9 +276,8 @@ by coverage.
 
 **Why:** the comparison is tax-inclusive because Stripe charges tax-inclusive.
 
-**Invariant:** `amountCoversOrderTotal(settled, settledCurrency, gross)` — same currency
-(case-insensitive) **and** `settled >= gross` — gates every `Paid` write, and the function is
-byte-identical in both apps (they cannot share code: separate Connect `deployAs` units, `rootDir: ./src`).
+**Invariant:** `amountCoversOrderTotal(settled, settledCurrency, gross)` — same currency **and**
+`settled >= gross` — gates every `Paid` write.
 
 **Implementation:** pure rule `processor/src/utils.ts:200-206` and `order-subscriber/src/guard.ts:81-87`.
 Processor sourcing and gate: `processor/src/services/stripe-payment.service.ts:2324-2369`, other
@@ -296,7 +295,7 @@ returns normally.
 **Why:** best-effort is a contract, not a caveat. `processStripeEvent()` rethrows for
 `ASYNC_PENDING_EVENTS` so Stripe retries a failed CT write
 (`processor/src/services/stripe-payment.service.ts:2258-2262`; route comment
-`stripe-payment.route.ts:320-321`).
+`stripe-payment.route.ts:323-324`).
 
 **Invariant:** `reflectOrderPaymentStateBestEffort` has no code path that throws: the pre-`try` lines
 only read a constant map and return, and the body is a single `try` whose `catch` neither throws nor

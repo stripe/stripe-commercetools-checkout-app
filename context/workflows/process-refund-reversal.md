@@ -9,8 +9,8 @@
 
 ### Refund
 
-1. OAuth2 + authority, one action, `refundPayment` requires `amount` — `processor/src/routes/operation.route.ts:83-114`; `processor/src/dtos/operations/payment-intents.dto.ts:18-26,57-70`
-2. `modifyPayment` reads the CT Payment and dispatches — `processor/src/services/abstract-payment.service.ts:136-161`
+1. OAuth2 + authority, one action, `refundPayment` requires `amount` — `processor/src/routes/operation.route.ts:86-117`; `processor/src/dtos/operations/payment-intents.dto.ts:18-26,57-70`
+2. `modifyPayment` reads the CT Payment and dispatches — `processor/src/services/abstract-payment.service.ts:137-162`
 3. `hasTransactionInState(payment, 'Refund', ['Success'])` (CT-side); if a refund exists and multi-ops is disabled, log a warning and continue — `processor/src/services/stripe-payment.service.ts:425-440`
 4. Collect refund ids already recorded on the payment (`Refund` transactions' `interactionId`), before the create — `processor/src/services/stripe-payment.service.ts:442-450`
 5. `refunds.create({ payment_intent, amount, metadata: { ct_payment_id } }, { idempotencyKey: 'refund-{ctPaymentId}-{amount}' })` — `processor/src/services/stripe-payment.service.ts:488-495`

@@ -10,6 +10,7 @@ import {
 import { corsAuthHook } from '../../libs/fastify/cors/cors';
 import { StripePaymentService } from '../../services/stripe-payment.service';
 import { StripeHeaderAuthHook } from '../../libs/fastify/hooks/stripe-header-auth.hook';
+import { CartBoundSessionHook } from '../../libs/fastify/hooks/cart-bound-session.hook';
 
 export default async function (server: FastifyInstance) {
   const stripePaymentService = new StripePaymentService({
@@ -17,19 +18,21 @@ export default async function (server: FastifyInstance) {
     ctPaymentService: paymentSDK.ctPaymentService,
     ctOrderService: paymentSDK.ctOrderService,
     ctPaymentMethodService: paymentSDK.ctPaymentMethodService,
-    ctRecurringPaymentJobService: (paymentSDK as any).ctRecurringPaymentJobService || {
-      createRecurringPaymentJobIfApplicable: async () => null,
-    },
+    ctRecurringPaymentJobService: paymentSDK.ctRecurringPaymentJobService,
   });
+
+  const cartBoundSessionHook = new CartBoundSessionHook();
 
   await server.register(customerRoutes, {
     paymentService: stripePaymentService,
     sessionHeaderAuthHook: paymentSDK.sessionHeaderAuthHookFn,
+    cartBoundSessionHook,
   });
 
   await server.register(paymentRoutes, {
     paymentService: stripePaymentService,
     sessionHeaderAuthHook: paymentSDK.sessionHeaderAuthHookFn,
+    cartBoundSessionHook,
   });
 
   const stripeHeaderAuthHook = new StripeHeaderAuthHook();
@@ -41,6 +44,7 @@ export default async function (server: FastifyInstance) {
   await server.register(configElementRoutes, {
     paymentService: stripePaymentService,
     sessionHeaderAuthHook: paymentSDK.sessionHeaderAuthHookFn,
+    cartBoundSessionHook,
   });
 
   await server.register(expressConfigRoutes, {

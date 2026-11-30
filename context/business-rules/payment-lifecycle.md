@@ -92,7 +92,7 @@ resolved per cart as `behaviorRule?.captureMethod ?? config.stripeCaptureMethod`
 
 **Invariant:** Never pass shipping data to the PI when Express Checkout is active. The wallet owns the shipping address. `shipping` is set only when `expressCheckout` is false and an address exists.
 
-**Implementation:** `processor/src/services/stripe-payment.service.ts:1480` → `buildPaymentIntentCreateParams()`, checks `expressCheckout` flag; the header is read at `processor/src/routes/stripe-payment.route.ts:85-86` (`'true'` or `'1'`). The reuse match also requires shipping presence to agree (`stripe-payment.service.ts:832`, `:1350`).
+**Implementation:** `processor/src/services/stripe-payment.service.ts:1480` → `buildPaymentIntentCreateParams()`, checks `expressCheckout` flag; the header is read at `processor/src/routes/stripe-payment.route.ts:88-89` (`'true'` or `'1'`). The reuse match also requires shipping presence to agree (`stripe-payment.service.ts:832`, `:1350`).
 
 ---
 
@@ -121,7 +121,7 @@ When Express Checkout uses the `_SetupExpress` path (deferred, no session at ren
 **Implementation:**
 
 - Enabler: `enabler/src/express/dropin-express.ts:590-602` → `getHeadersConfig()` — sets `x-express-customer-session: true` when `this.baseOptions.stripeCustomerId` is set (`:598-600`)
-- Route: `processor/src/routes/stripe-payment.route.ts:87-88` → reads `x-express-customer-session` header, passes `isExpressCustomerSession` to service
+- Route: `processor/src/routes/stripe-payment.route.ts:90-91` → reads `x-express-customer-session` header, passes `isExpressCustomerSession` to service
 - Service: `processor/src/services/stripe-payment.service.ts:750-753` → `createPaymentIntentStripe(expressCheckout, expressCustomerSession)`, `:1372-1378` → `resolveExpressWithCustomer()`, and `buildPaymentIntentCreateParams()` (`:1464-1468`, condition `!expressCheckout || expressWithCustomer`, with `setup_future_usage` nested inside the customer spread)
 - CORS: `processor/src/server/server.ts:41` → `x-express-customer-session` in `allowedHeaders`
 
@@ -148,7 +148,7 @@ allowed status books `Authorization/Success` at `amountPlanned` and answers 200 
 validation points are unchanged.
 
 **Implementation:** `processor/src/services/stripe-payment.service.ts:1547-1670` →
-`updatePaymentIntentStripeSuccessful()` (async branch `:1653-1656` returns `PaymentModificationStatus.PENDING`; sync branch `:1658-1669` returns `APPROVED`), deduped Pending write `:1755-1780`; status → HTTP mapping `processor/src/routes/stripe-payment.route.ts:121-123`; `processStripeEvent()` (webhook path: `Authorization/Pending`, then Pending→Success on `succeeded`, `:2085-2087`, `:2198-2228`); `stripeEventConverter.ts:289-301` → `case PAYMENT_INTENT__PROCESSING`.
+`updatePaymentIntentStripeSuccessful()` (async branch `:1653-1656` returns `PaymentModificationStatus.PENDING`; sync branch `:1658-1669` returns `APPROVED`), deduped Pending write `:1755-1780`; status → HTTP mapping `processor/src/routes/stripe-payment.route.ts:124-126`; `processStripeEvent()` (webhook path: `Authorization/Pending`, then Pending→Success on `succeeded`, `:2085-2087`, `:2198-2228`); `stripeEventConverter.ts:289-301` → `case PAYMENT_INTENT__PROCESSING`.
 
 ---
 
@@ -162,7 +162,7 @@ commercetools; no client-supplied amount is accepted.
 **Invariant:** `createParams.amount` is `amountPlanned.centAmount` from `ctCartService.getPaymentAmount`.
 
 **Implementation:** `processor/src/services/stripe-payment.service.ts:777` (read), `:1469-1470` (written);
-the route passes no body to `createPaymentIntentStripe` (`processor/src/routes/stripe-payment.route.ts:74-91`).
+the route passes no body to `createPaymentIntentStripe` (`processor/src/routes/stripe-payment.route.ts:77-94`).
 
 ---
 
@@ -271,4 +271,4 @@ failed' }` with status 400; the log carries scalars only.
 
 **Invariant:** the route's `catch` sends 400 with a fixed body and logs no error object.
 
-**Implementation:** `processor/src/routes/stripe-payment.route.ts:116-143` (`catch` `:124-142`).
+**Implementation:** `processor/src/routes/stripe-payment.route.ts:119-146` (`catch` `:127-145`).

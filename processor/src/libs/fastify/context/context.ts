@@ -1,4 +1,4 @@
-import { Authentication, SessionAuthentication } from '@commercetools/connect-payments-sdk';
+import { Authentication, ErrorAuthErrorResponse, SessionAuthentication } from '@commercetools/connect-payments-sdk';
 import { fastifyRequestContext, requestContext } from '@fastify/request-context';
 import { randomUUID } from 'crypto';
 import { FastifyInstance, FastifyRequest } from 'fastify';
@@ -39,9 +39,20 @@ export const getCtSessionIdFromContext = (): string => {
   return authentication?.getCredentials();
 };
 
+/**
+ * The cart this commercetools session is bound to. Since connect-payments-sdk 1.5.0 the SDK session
+ * hook also accepts sessions with no cart (`cartId` optional), so the connector enforces the binding
+ * itself. Fails closed: no authentication or a falsy cartId is the 401 the SDK returned up to 1.2.2.
+ */
 export const getCartIdFromContext = (): string => {
-  const authentication = getRequestContext().authentication as SessionAuthentication;
-  return authentication?.getPrincipal().cartId;
+  const authentication = getRequestContext().authentication as SessionAuthentication | undefined;
+  const cartId = authentication?.getPrincipal().cartId;
+  if (!cartId) {
+    throw new ErrorAuthErrorResponse('Session is not active', {
+      privateMessage: 'cart not bound to commercetools session',
+    });
+  }
+  return cartId;
 };
 
 export const getAllowedPaymentMethodsFromContext = (): string[] => {

@@ -22,7 +22,7 @@ The two paths diverge at initialization and converge at `GET /payments` / `confi
 
 ### `_SetupExpress` (deferred session)
 
-1. No `sessionId`: `_SetupExpress` calls `POST /express-config` and receives publishable key, environment, capture method, appearance and express element options; loads Stripe.js; `elements` stays `null` — `enabler/src/payment-enabler/payment-enabler-mock.ts:311-355`; `processor/src/routes/stripe-payment.route.ts:429-448`; `processor/src/services/stripe-payment.service.ts:213-222`
+1. No `sessionId`: `_SetupExpress` calls `POST /express-config` and receives publishable key, environment, capture method, appearance and express element options; loads Stripe.js; `elements` stays `null` — `enabler/src/payment-enabler/payment-enabler-mock.ts:311-355`; `processor/src/routes/stripe-payment.route.ts:432-451`; `processor/src/services/stripe-payment.service.ts:213-222`
 2. `build({ initialAmount })` validates that `centAmount` is a number and `currencyCode` is set — `enabler/src/express/dropin-express.ts:53-66`
 3. `mount()` → `init()`: creates Elements now (`mode: 'payment'`, `initialAmount`, capture method, appearance, locale) and the `expressCheckout` element with shipping and billing address required plus the allow-listed express options; binds listeners once — `enabler/src/express/dropin-express.ts:111-166`
 4. User taps a wallet → `click`: resolves **synchronously** with one line item `Total = initialAmount` (Stripe's ~1 s limit), then starts `onPayButtonClick` in the background; a generation counter discards a stale result — `enabler/src/express/dropin-express.ts:171-212`
@@ -47,7 +47,7 @@ The two paths diverge at initialization and converge at `GET /payments` / `confi
 6. Wallet open: `click` resolves and calls `onPayButtonClick`; the merchant returns the existing `{ sessionId }` — `enabler/src/express/dropin-express.ts:181-212`
 7. Shipping and payment: identical to `_SetupExpress` steps 5–9
 8. `GET /payments` with both `x-express-checkout: true` and `x-express-customer-session: true` — `enabler/src/express/dropin-express.ts:595-600`
-9. Processor: `isExpressCustomerSession = true`; `expressWithCustomer = expressCheckout && Boolean(stripeCustomerId) && expressCustomerSession`, where `stripeCustomerId` is read from the **CT customer's custom field**, not from the header — `processor/src/routes/stripe-payment.route.ts:85-88`; `processor/src/services/stripe-payment.service.ts:812-817,1372-1378`
+9. Processor: `isExpressCustomerSession = true`; `expressWithCustomer = expressCheckout && Boolean(stripeCustomerId) && expressCustomerSession`, where `stripeCustomerId` is read from the **CT customer's custom field**, not from the header — `processor/src/routes/stripe-payment.route.ts:88-91`; `processor/src/services/stripe-payment.service.ts:812-817,1372-1378`
 10. PI created **with** `customer` and `setup_future_usage` — matching the Elements configuration — and still without shipping — `processor/src/services/stripe-payment.service.ts:1461-1480`
 11. Confirmation continues as `_SetupExpress` steps 11–14
 
@@ -265,5 +265,5 @@ The enabler tracks a `sessionInitGeneration` counter to handle the case where th
 
 - Confirm against the commercetools Payment's transactions before telling the shopper the payment failed (`host-integration.md`, sections "Read the Payment to decide the outcome", "Express — what each failure does to the wallet", "Express — outcome callbacks").
 - A Stripe customer is attached only with `x-express-customer-session` (`business-rules/payment-lifecycle.md` Rule 7 "Express Checkout with a known customer binds `customer` and `setup_future_usage` on the PI"). Express PIs never carry shipping (`business-rules/payment-lifecycle.md` Rule 5).
-- The processor treats a request as Express only when `x-express-checkout` is exactly the string `'true'` or `'1'` — case-sensitive, so `'TRUE'` or `'yes'` is read as a drop-in and the PaymentIntent gets shipping. `x-express-customer-session` accepts only `'true'` (`processor/src/routes/stripe-payment.route.ts:85-87`). The enabler sends `'true'` (`enabler/src/express/dropin-express.ts:596`); the `'1'` form matters only to a host calling `GET /payments` itself.
+- The processor treats a request as Express only when `x-express-checkout` is exactly the string `'true'` or `'1'` — case-sensitive, so `'TRUE'` or `'yes'` is read as a drop-in and the PaymentIntent gets shipping. `x-express-customer-session` accepts only `'true'` (`processor/src/routes/stripe-payment.route.ts:88-90`). The enabler sends `'true'` (`enabler/src/express/dropin-express.ts:596`); the `'1'` form matters only to a host calling `GET /payments` itself.
 - The upfront path always skips `pi_first`: Express Elements need `{ mode, amount, currency }` so that `init()` can call `elements.update` (`enabler/src/payment-enabler/payment-enabler-mock.ts:125-135`).

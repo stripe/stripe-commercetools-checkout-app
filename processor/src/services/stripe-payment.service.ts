@@ -681,7 +681,7 @@ export class StripePaymentService extends AbstractPaymentService {
 
     // Priority 1: Recurring carts always require 'off_session' for future charges
     // This ensures consistency with Customer Session configuration and recurring order requirements
-    if (cart && (this.ctCartService as any).isRecurringCart?.(cart)) {
+    if (cart && this.ctCartService.isRecurringCart(cart)) {
       log.info('Recurring cart detected: forcing setup_future_usage to off_session for recurring order compatibility');
       return 'off_session';
     }
@@ -2944,7 +2944,7 @@ export class StripePaymentService extends AbstractPaymentService {
           enabled: true,
           features: {
             ...paymentConfig,
-            ...((this.ctCartService as any).isRecurringCart?.(cart) && {
+            ...(this.ctCartService.isRecurringCart(cart) && {
               payment_method_save: 'enabled',
               payment_method_save_usage: 'off_session',
             }),

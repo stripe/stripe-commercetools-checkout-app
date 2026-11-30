@@ -142,8 +142,8 @@ cart, so a per-PaymentIntent warning covers that case
 (`processor/src/services/stripe-payment.service.ts:784-803`).
 
 **Invariant:** `findRailSuppressionAtStartup` returns a warning for every market whose effective inputs
-remove the rail, and none for healthy ones; `warnIfRailSuppressed` logs whenever this applies to an
-`eur` cart that resolved an IBAN country.
+remove the rail; `warnIfRailSuppressed` logs whenever this applies to an `eur` cart that resolved an
+IBAN country.
 
 **Implementation:** `processor/src/mappers/bank-transfer-mapper.ts:134-154` (`resolveRailSuppression`),
 `:285-310` (effective inputs, `pi_first` un-suppresses), `:312-358` (`findRailSuppressionAtStartup`);

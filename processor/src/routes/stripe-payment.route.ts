@@ -17,8 +17,9 @@ import { log } from '../libs/logger';
 import { stripeApi } from '../clients/stripe.client';
 import { StripePaymentService } from '../services/stripe-payment.service';
 import { StripeHeaderAuthHook } from '../libs/fastify/hooks/stripe-header-auth.hook';
+import { CartBoundSessionHook } from '../libs/fastify/hooks/cart-bound-session.hook';
 import { Type } from '@sinclair/typebox';
-import { getConfig } from '../config/config';
+import { getConfig, isWebhookSigningSecretUsable } from '../config/config';
 import {
   PaymentIntenConfirmRequestSchemaDTO,
   PaymentIntentConfirmRequestSchema,
@@ -32,6 +33,8 @@ import { isBankTransferNextAction } from '../utils';
 type PaymentRoutesOptions = {
   paymentService: StripePaymentService;
   sessionHeaderAuthHook: SessionHeaderAuthenticationHook;
+  // Required, no default: a session route registered without it would accept a cart-less session.
+  cartBoundSessionHook: CartBoundSessionHook;
 };
 
 type StripeRoutesOptions = {
@@ -48,7 +51,7 @@ export const customerRoutes = async (fastify: FastifyInstance, opts: FastifyPlug
   fastify.get<{ Reply: CustomerResponseSchemaDTO | null }>(
     '/customer/session',
     {
-      preHandler: [opts.sessionHeaderAuthHook.authenticate()],
+      preHandler: [opts.sessionHeaderAuthHook.authenticate(), opts.cartBoundSessionHook.authenticate()],
       schema: {
         response: {
           200: CustomerResponseSchema,
@@ -74,7 +77,7 @@ export const paymentRoutes = async (fastify: FastifyInstance, opts: FastifyPlugi
   fastify.get<{ Reply: PaymentResponseSchemaDTO }>(
     '/payments',
     {
-      preHandler: [opts.sessionHeaderAuthHook.authenticate()],
+      preHandler: [opts.sessionHeaderAuthHook.authenticate(), opts.cartBoundSessionHook.authenticate()],
       schema: {
         response: {
           200: PaymentResponseSchema,
@@ -96,7 +99,7 @@ export const paymentRoutes = async (fastify: FastifyInstance, opts: FastifyPlugi
   }>(
     '/confirmPayments/:id',
     {
-      preHandler: [opts.sessionHeaderAuthHook.authenticate()],
+      preHandler: [opts.sessionHeaderAuthHook.authenticate(), opts.cartBoundSessionHook.authenticate()],
       schema: {
         params: {
           $id: 'paramsSchema',
@@ -147,7 +150,7 @@ export const paymentRoutes = async (fastify: FastifyInstance, opts: FastifyPlugi
   fastify.get<{ Reply: GetExpressPaymentDataResponseSchemaDTO }>(
     '/express-payment-data',
     {
-      preHandler: [opts.sessionHeaderAuthHook.authenticate()],
+      preHandler: [opts.sessionHeaderAuthHook.authenticate(), opts.cartBoundSessionHook.authenticate()],
       schema: {
         response: {
           200: GetExpressPaymentDataResponseSchema,
@@ -213,6 +216,15 @@ export const stripeWebhooksRoutes = async (fastify: FastifyInstance, opts: Strip
     },
     async (request, reply) => {
       const signature = request.headers['stripe-signature'] as string;
+
+      // Fail closed. An empty or placeholder signing secret makes constructEvent accept a
+      // forged signature (the HMAC is computed over the publicly-known empty key), so reject before
+      // verifying. In a correctly configured deployment this never triggers (the server also refuses
+      // to boot without a usable secret — see assertWebhookSigningSecretConfigured).
+      if (!isWebhookSigningSecretUsable(getConfig().stripeWebhookSigningSecret)) {
+        log.error('Rejected Stripe webhook: STRIPE_WEBHOOK_SIGNING_SECRET is missing or a placeholder');
+        return reply.status(400).send('Webhook Error: signing secret is not configured');
+      }
 
       let event: Stripe.Event;
 
@@ -394,7 +406,7 @@ export const configElementRoutes = async (
   fastify.get<{ Reply: ConfigElementResponseSchemaDTO; Params: { paymentComponent: string } }>(
     '/config-element/:paymentComponent',
     {
-      preHandler: [opts.sessionHeaderAuthHook.authenticate()],
+      preHandler: [opts.sessionHeaderAuthHook.authenticate(), opts.cartBoundSessionHook.authenticate()],
       schema: {
         params: {
           $id: 'paramsSchema',
