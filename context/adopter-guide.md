@@ -65,7 +65,7 @@ Post-deploy creates or updates these resources in your environment:
 
 > **Not created by the connector:** `payment-launchpad-purchase-order` — this CT custom type is not
 > created or used by the connector at runtime. Post-deploy only reads it and logs when it already
-> exists (`processor/src/connectors/actions.ts:41-46`). Create it only if something else in your
+> exists (`processor/src/connectors/actions.ts:42-47`). Create it only if something else in your
 > project relies on it (Section 4).
 
 > The subscription line-item type and the subscription product type are also not created by the connector.
@@ -156,16 +156,16 @@ the order with `Authorization/Success`, then `Charge/Success` when captured. Wit
 `Order.paymentState` becomes `Paid` **on commercetools Checkout's timing**: the order-subscriber
 writes it at `OrderCreated` only if `Charge/Success` is already on the Payment, which held because
 Checkout created the order 333–877 ms after the charge in the connector's measurements
-(`order-subscriber/src/guard.ts:135-142`). An order created before the charge is recorded —
+(`order-subscriber/src/guard.ts:185-192`). An order created before the charge is recorded —
 including by a storefront that creates orders itself — keeps no `paymentState`. With manual capture
-none is written. `Paid` also requires the order's charges to cover its tax-inclusive gross total;
-short coverage leaves it unset with a warning (`order-subscriber/src/guard.ts:189-206`). See
-`host-integration.md` §5.3 and §5.5.
+none is written. `Paid` also requires the order's charges on payments that carry the connector
+binding to cover its gross total; short coverage leaves it unset with a warning
+(`order-subscriber/src/guard.ts:249-270`). See `host-integration.md` §5.3 and §5.5.
 
 ### Express Checkout (Apple Pay / Google Pay)
 
 Observable result as above; the PaymentIntent has no shipping
-(`processor/src/services/stripe-payment.service.ts:1480`). `ALLOWED_ORIGINS` matters only when the
+(`processor/src/services/stripe-payment.service.ts:1511`). `ALLOWED_ORIGINS` matters only when the
 enabler runs Express without a session (`host-integration.md` §1, path F). A duplicate wallet
 `confirm` is ignored and a repeated `GET /payments` on an unchanged cart reuses the open
 PaymentIntent instead of charging twice.
@@ -183,24 +183,19 @@ Blik (a Polish payment method) requires the PaymentIntent to exist **before** th
 **No rule switches it on.** A `eur` cart is offered bank transfer only when **all** of these hold
 (Stripe imposes them and omits the method with no error when one fails) (`processor/README.md:671-690`):
 
-- A **customer must be attached** to the PaymentIntent. Guest carts do not get the rail; Stripe accepts and discards the options rather than erroring. The processor attaches one only for a cart with a `customerId` whose commercetools customer already carries the Stripe customer id (`processor/src/services/stripe-payment.service.ts:812`, `:1464-1468`); the enabler's setup call `GET /customer/session` creates and stores that id for a logged-in shopper (`stripe-payment.service.ts:624-661`). Express attaches the customer only when its setup resolved one (`x-express-customer-session`, `stripe-payment.service.ts:1372-1377`).
+- A **customer must be attached** to the PaymentIntent. Guest carts do not get the rail; Stripe accepts and discards the options rather than erroring. The processor attaches one only for a cart with a `customerId` whose commercetools customer already carries the Stripe customer id (`processor/src/services/stripe-payment.service.ts:843`, `:1495-1499`); the enabler's setup call `GET /customer/session` creates and stores that id for a logged-in shopper (`stripe-payment.service.ts:655-692`). Express attaches the customer only when its setup resolved one (`x-express-customer-session`, `stripe-payment.service.ts:1403-1408`).
 - **`setup_future_usage` must be absent.** Stripe removes `customer_balance` from `payment_method_types` when the method cannot be saved, with no error and no warning — so enabling saved payment methods (`STRIPE_SAVED_PAYMENT_METHODS_CONFIG`) or `STRIPE_CAPTURE_METHOD=manual` suppresses the tab.
-  - The PaymentIntent's `setup_future_usage` comes from a recurring cart, the market's rule or
-    `STRIPE_PAYMENT_INTENT_SETUP_FUTURE_USAGE` (`stripe-payment.service.ts:676-742`);
-    `STRIPE_SAVED_PAYMENT_METHODS_CONFIG` reaches only the Customer Session
-    (`stripe-payment.service.ts:2938-2951`).
-- **`captureMethod` `automatic`** (`processor/README.md:685-686`).
 - **Bank transfer activated** in the Stripe Dashboard's payment-method settings. Stripe states both
   this and the customer requirement: bank transfers "are not available on PaymentIntents that don't
   have an associated customer"
   (https://docs.stripe.com/payments/bank-transfers/accept-a-payment?payment-ui=elements&api-integration=paymentintents).
 
-`euBankTransferCountry` only chooses **which** of your own IBANs a EUR shopper sees — it is not an enable flag, and leaving it unset does not disable the rail: Stripe then derives the variant from the currency and defaults to an Irish IBAN. Allowed values `DE`, `FR`, `IE`, `NL` (`processor/src/mappers/bank-transfer-mapper.ts:22`, `:59-68`; `processor/src/services/stripe-payment.service.ts:1505-1509`; `processor/README.md:688-690`). Example: `{"DE":{"euBankTransferCountry":"DE"}}`.
+`euBankTransferCountry` only chooses **which** of your own IBANs a EUR shopper sees — it is not an enable flag, and leaving it unset does not disable the rail: Stripe then derives the variant from the currency and defaults to an Irish IBAN. Allowed values `DE`, `FR`, `IE`, `NL` (`processor/src/mappers/bank-transfer-mapper.ts:22`, `:59-68`; `processor/src/services/stripe-payment.service.ts:1536-1540`; `processor/README.md:688-690`). Example: `{"DE":{"euBankTransferCountry":"DE"}}`.
 
 Observable result: `Authorization/Pending` and order `Pending` until funds arrive, then `Paid`. For
 markets that set `euBankTransferCountry`, a startup warning names any where the mandate or capture
 settings will make Stripe suppress the option (`processor/src/config/config.ts:340-366`); a per-cart
-warning covers recurring carts (`stripe-payment.service.ts:804-810`, `:999-1019`).
+warning covers recurring carts (`stripe-payment.service.ts:835-841`, `:1030-1050`).
 
 ### ACH (US bank debit, `us_bank_account`)
 
@@ -226,7 +221,7 @@ the actions are `capturePayment`, `refundPayment`, `cancelPayment`, `reversePaym
 (`processor/src/routes/operation.route.ts:86-93`; `processor/src/dtos/operations/payment-intents.dto.ts:9-39`).
 Partial captures require `STRIPE_ENABLE_MULTI_OPERATIONS=true`.
 A refused operation (Stripe error, partial capture without the flag, collapsed refund) answers
-**HTTP 200** with `outcome: rejected` — check the outcome, not the status; only a reverse with nothing to
+**HTTP 200** with `outcome: rejected` — check the outcome, not the status; a reverse with nothing to
 reverse answers 400 (`processor/src/routes/operation.route.ts:110-115`;
 `business-rules/refunds-reversals.md` Rule 8).
 
@@ -272,7 +267,7 @@ Before go-live:
 - [ ] If using EU bank transfer: the `customer_balance` tab actually renders for a **signed-in** shopper on a EUR cart, and does **not** for a guest EUR cart. If it does not render for the signed-in shopper, check `setup_future_usage` and `capture_method` first — the processor logs a warning naming the reason
 - [ ] If using EU bank transfer: complete one transfer end to end and confirm the order moves `Pending` → `Paid`
 - [ ] If offering ACH (`us_bank_account`): run one Financial Connections *instant* payment (Success test account) and confirm `Order.paymentState` reaches `Paid`; run one *microdeposit* payment (manual entry, code `SM11AA` in test) and confirm the order is `Pending` until verification then `Paid`. Do **not** trust the `/failed` screen for ACH — verify in CT / Merchant Center
-- [ ] If `ALLOWED_ORIGINS` is set: `POST /express-config` from an origin not in the list returns 403
+- [ ] `POST /express-config` from an origin not in the list returns 403
 
 ---
 
@@ -286,8 +281,8 @@ Before go-live:
 | No payment ever updates after checkout | Webhook endpoint not repointed | Check the deploy log; set `STRIPE_WEBHOOK_ID` and redeploy, or set the URL by hand |
 | CT payment stuck in `AUTHORIZATION:SUCCESS`, never moves to `CHARGE` | `payment_intent.succeeded` webhook not processed | Verify webhook health in Stripe Dashboard; check processor logs |
 | Refund processed in Stripe but CT payment has no `REFUND` transaction | `charge.refunded` webhook failed | Check Stripe Dashboard → Webhooks → logs for that event |
-| `GET /payments` answers 500 right after a payment, or Express fails on a second tap | The cart already has a PaymentIntent that succeeded or is processing while its commercetools authorization is not yet written; the processor refuses a second one (`processor/src/services/stripe-payment.service.ts:1281-1283`, `:1056-1062`) | Expected; the first payment completes through its webhook. Check the Payment before retrying |
-| Several Payments on one cart | Each attempt whose amount or configuration differed from the open one, a PaymentIntent that was no longer confirmable, or the orphan left by a concurrent create | Expected; judge the newest Payment or any with `Charge/Success` (`host-integration.md` §3.10, §5.2) |
+| `GET /payments` answers 500 right after a payment, or Express fails on a second tap | The cart already has a PaymentIntent that succeeded or is processing while its commercetools authorization is not yet written; the processor refuses a second one (`processor/src/services/stripe-payment.service.ts:1312-1314`, `:1087-1093`) | Expected; the first payment completes through its webhook. Check the Payment before retrying |
+| Several Payments on one cart | Each attempt whose amount or configuration differed from the open one, or a PaymentIntent that was no longer confirmable | Expected; judge the newest Payment or any with `Charge/Success` (`host-integration.md` §3.10, §5.2) |
 | All payments fail at startup with auth errors | Placeholder credentials in env vars (`'stripeSecretKey'`, `'xxx'`) | Set all required env vars with real values |
 | Processor does not start | Malformed `STRIPE_PAYMENT_BEHAVIOR_RULES` | Fix the JSON |
 | `payment-launchpad-purchase-order` not found | This connector never reads this type and logs nothing when it is absent (Section 2); the message comes from another component | — |
@@ -296,4 +291,4 @@ Before go-live:
 | Shopper sees an Irish IBAN when you expected a local one | `euBankTransferCountry` not set for that market — Stripe derives the variant from the currency and defaults to IE | Set `euBankTransferCountry` to `DE`, `FR`, `IE` or `NL` in that market's rule |
 | Order sits at `paymentState: Pending` for days | Normal for a bank transfer awaiting a wire, **or an ACH debit awaiting settlement / microdeposit verification** — or the shopper abandoned it and never completed it | Nothing to fix if the payment is in flight. If abandoned, reconcile out of band and cancel the PaymentIntent in Stripe |
 | Orders have no `paymentState` at all | `order-subscriber` not deployed, missing its `CTP_*` configuration, or its `OrderCreated` subscription absent; or `PAYMENT_INTERFACE` changed from `checkout-stripe` | Check the app is running and that the subscription exists in Merchant Center; restore `checkout-stripe` |
-| An order paid by card has no `paymentState` | Order created before `Charge/Success` was recorded (not Checkout's timing); manual capture; or the charges do not cover the order's gross total (warning "settled amount does not cover the order gross total") | `host-integration.md` §5.3; set it yourself, or create the order after the charge. A coverage warning needs manual review |
+| An order paid by card has no `paymentState` | Order created before `Charge/Success` was recorded (not Checkout's timing); manual capture; or the charges do not cover the order's gross total (warning "settled charges do not cover the order gross total") — counting only payments that carry the connector binding, so another payment of the order with a settled charge but no binding is left out (logged as "Charge/Success ignored: its payment does not carry the connector binding", with those payments' ids) | `host-integration.md` §5.3; set it yourself, or create the order after the charge. A coverage warning needs manual review: either the money taken in the order's currency is less than the order total (a charge in another currency is not summed), or part of it is on a payment without the connector binding, which the warning above identifies |

@@ -21,13 +21,25 @@ const tx = (type: string, state: string, amount?: { centAmount: number; currency
 });
 /** A `Charge/Success` that exactly covers GROSS — the shape a fully-settled card leaves behind. */
 const coveringCharge = () => tx('Charge', 'Success', GROSS);
+/**
+ * The connector binding every payment the connector creates carries, in the shape commercetools
+ * returns on an expanded payment. Transcribed from the legitimate payment
+ * `41e50205…` read on 2026-12-09: `createdBy` is the connector's API client with NO `customer` and NO
+ * `anonymousId`, and `interfaceId` is the PaymentIntent the webhook stamped through `pspReference`.
+ * The fixtures below default to it because every real payment of ours has it by the time
+ * `OrderCreated` fires; the binding cases strip or replace it on purpose.
+ */
+const CONNECTOR_BINDING = {
+  createdBy: { clientId: 'connector-api-client', isPlatformClient: false },
+  interfaceId: 'pi_3UkqOLENP8emI1BN16hshMrD',
+};
 const payment = (
   ...transactions: Array<{
     type: string;
     state: string;
     amount?: { centAmount: number; currencyCode: string };
   }>
-): PaymentLike => ({ transactions });
+): PaymentLike => ({ ...CONNECTOR_BINDING, transactions });
 
 /**
  * The rails as they actually came back from commercetools on 2026-08-20, against the deployed
@@ -41,7 +53,7 @@ const REAL = {
   bankTransferAwaitingFunds: payment(tx('Authorization', 'Pending')),
   // order 56b9b31c — card, no 3DS. Charge landed 877 ms BEFORE the order existed. Its Charge covers
   // the order gross, which is what a legitimately-paid card looks like (and what the cross-cart
-  // exploit fails to produce).
+  // re-pointing case does not produce).
   cardNo3ds: payment(tx('Authorization', 'Success'), coveringCharge()),
   // order 547df304 — card, 3DS challenge completed and authenticated. Charge landed 701 ms BEFORE.
   card3ds: payment(tx('Authorization', 'Success'), coveringCharge()),
@@ -187,7 +199,7 @@ describe('resolveTargetPaymentState', () => {
     expect(resolveTargetPaymentState([live, dead], GROSS)).toBe('Paid');
   });
 
-  // ***** RELEASE GATE — the cross-cart binding exploit (fix/checkout-XX) *****
+  // ***** RELEASE GATE — a payment re-pointed across carts does not cover the order *****
   // A Payment created on a cheap cart, re-pointed at an expensive order before settlement, settles
   // for the cheap amount. The Charge/Success is REAL, but it does not cover the order's gross. Before
   // this guard the settled charge alone stamped the big order Paid. It must now resolve to nothing
@@ -280,14 +292,128 @@ describe('resolveTargetPaymentState', () => {
     expect(resolveTargetPaymentState([ourAuthOnly], GROSS, [ourAuthOnly, giftCard])).toBeUndefined();
   });
 
-  // ***** RELEASE GATE — exploit stays closed under split-tender coverage *****
+  // ***** RELEASE GATE — coverage still holds under split tender *****
   // Our real small charge ($5) plus a real sibling charge ($10) still fall short of the $500 gross:
-  // the attacker cannot reach coverage because they cannot forge a Success (MyTransactionDraft has no
-  // state field), and every real Success summed here is small.
+  // only payments carrying the connector binding are summed (a shopper-sent Success on a /me
+  // payment is ignored, see the binding block below), and every real Success summed here is small.
   test('split tender: our charge + siblings still undercovering the gross -> undefined', () => {
     const ourCard = payment(tx('Charge', 'Success', { centAmount: 500, currencyCode: 'USD' }));
     const sibling = payment(tx('Charge', 'Success', { centAmount: 1000, currencyCode: 'USD' }));
     expect(resolveTargetPaymentState([ourCard], GROSS, [ourCard, sibling])).toBeUndefined();
+  });
+});
+
+describe('a Charge/Success counts only when its payment carries the connector binding', () => {
+  /**
+   * The payment the reporter builds through the public My Payments API, as commercetools returns it:
+   * `createdBy` carries the shopper (`customer`, or `anonymousId` for a guest token) and `interfaceId`
+   * is absent — `MyPaymentDraft` has no `interfaceId` and a draft that sends one is created with it
+   * null (checked live on payment `74e132f6…`, 2026-12-09). The transaction is the reporter's
+   * `MyPaymentAddTransactionAction` with `state: 'Success'`. Live, commercetools persisted it as
+   * `Initial` (payment `560b86e4…`); this fixture assumes that platform coercion is gone, which is
+   * exactly the case the hardening covers.
+   */
+  const meCreatedBy = { clientId: 'storefront-client', isPlatformClient: false, customer: { typeId: 'customer', id: 'bd557134-f4df-4bed-9ebf-473087376072' } };
+  const meAnonymousCreatedBy = { clientId: 'storefront-client', isPlatformClient: false, anonymousId: 'anon-1' };
+  const forgedOursViaMe = (createdBy: object = meCreatedBy): PaymentLike => ({
+    createdBy,
+    paymentMethodInfo: { paymentInterface: 'checkout-stripe' },
+    transactions: [tx('Charge', 'Success', GROSS)],
+  });
+
+  // ***** RELEASE GATE — a covering Charge/Success sent through /me does not count *****
+  test.each([
+    ['customer token', meCreatedBy],
+    ['anonymous token', meAnonymousCreatedBy],
+  ])('RELEASE GATE: a forged covering Charge/Success on a /me payment (%s) never resolves to Paid', (_l, by) => {
+    const forged = forgedOursViaMe(by);
+    expect(resolveTargetPaymentState([forged], GROSS)).toBeUndefined();
+  });
+
+  // Even if the shopper also sets an `interfaceId`-looking value somewhere it can (it cannot set
+  // `Payment.interfaceId`), the server-set `createdBy` alone rejects it.
+  test('a /me payment is rejected on createdBy even when it somehow carries a pi_ interfaceId', () => {
+    const forged = { ...forgedOursViaMe(), interfaceId: 'pi_forged' };
+    expect(resolveTargetPaymentState([forged], GROSS)).toBeUndefined();
+  });
+
+  // A payment with our interface but no PaymentIntent stamped never counts as a settlement of ours.
+  test.each([
+    ['no interfaceId', { createdBy: CONNECTOR_BINDING.createdBy }],
+    ['an interfaceId that is not a PaymentIntent', { createdBy: CONNECTOR_BINDING.createdBy, interfaceId: 'seti_123' }],
+    ['no createdBy at all', { interfaceId: CONNECTOR_BINDING.interfaceId }],
+    ['an associate in createdBy', { createdBy: { clientId: 'x', associate: { typeId: 'customer', id: 'a' } }, interfaceId: CONNECTOR_BINDING.interfaceId }],
+  ])('our-interface payment with %s does not count', (_l, binding) => {
+    const p: PaymentLike = { ...binding, paymentMethodInfo: { paymentInterface: 'checkout-stripe' }, transactions: [tx('Charge', 'Success', GROSS)] };
+    expect(resolveTargetPaymentState([p], GROSS)).toBeUndefined();
+  });
+
+  // ***** RELEASE GATE — the sibling sink *****
+  // A real small charge of ours + a shopper-made payment of ANY interface claiming the difference.
+  test('RELEASE GATE: a /me sibling payment does not count toward coverage (sibling sink)', () => {
+    const ourSmallCharge = payment(tx('Charge', 'Success', { centAmount: 500, currencyCode: 'USD' }));
+    const forgedSibling: PaymentLike = {
+      createdBy: meCreatedBy,
+      paymentMethodInfo: { paymentInterface: 'some-gift-card-psp' },
+      transactions: [tx('Charge', 'Success', { centAmount: 49500, currencyCode: 'USD' })],
+    };
+    expect(resolveTargetPaymentState([ourSmallCharge], GROSS, [ourSmallCharge, forgedSibling])).toBeUndefined();
+  });
+
+  test('a sibling created by a backend client but with no interfaceId does not count', () => {
+    const ourSmallCharge = payment(tx('Charge', 'Success', { centAmount: 500, currencyCode: 'USD' }));
+    const sibling: PaymentLike = {
+      createdBy: { clientId: 'other-connector', isPlatformClient: false },
+      paymentMethodInfo: { paymentInterface: 'some-gift-card-psp' },
+      transactions: [tx('Charge', 'Success', { centAmount: 49500, currencyCode: 'USD' })],
+    };
+    expect(resolveTargetPaymentState([ourSmallCharge], GROSS, [ourSmallCharge, sibling])).toBeUndefined();
+  });
+
+  // ***** MIRROR — legitimate split tender keeps working *****
+  // A sibling connector's payment: created by its own API client, `interfaceId` = its PSP reference
+  // (not a PaymentIntent — only OUR interface is held to `pi_`).
+  test('MIRROR: a bound sibling connector charge still completes split tender -> Paid', () => {
+    const ourCard = payment(tx('Charge', 'Success', { centAmount: 10000, currencyCode: 'USD' }));
+    const giftCard: PaymentLike = {
+      createdBy: { clientId: 'gift-card-connector', isPlatformClient: false },
+      interfaceId: 'gc_txn_42',
+      paymentMethodInfo: { paymentInterface: 'some-gift-card-psp' },
+      transactions: [tx('Charge', 'Success', { centAmount: 40000, currencyCode: 'USD' })],
+    };
+    expect(resolveTargetPaymentState([ourCard], GROSS, [ourCard, giftCard])).toBe('Paid');
+  });
+
+  // ***** MIRROR — multi-capture *****
+  // Multi-capture rewrites the Charge's interactionId to the balance transaction (`txn_…`,
+  // stripe-payment.service.ts multicapture branch), so the binding deliberately does NOT compare the
+  // transaction's interactionId with interfaceId. A legit multi-capture order must stay Paid.
+  test('MIRROR: a multi-capture charge whose interactionId is a txn_ still resolves to Paid', () => {
+    const p: PaymentLike = {
+      ...CONNECTOR_BINDING,
+      paymentMethodInfo: { paymentInterface: 'checkout-stripe' },
+      transactions: [{ ...tx('Charge', 'Success', GROSS), interactionId: 'txn_1Abc' } as never],
+    };
+    expect(resolveTargetPaymentState([p], GROSS)).toBe('Paid');
+  });
+
+  // A forged charge does not create involvement either: with only an unbound Charge/Success and a
+  // real pending authorization of ours, the honest state is the pending rail, not undercoverage.
+  // Pending, like Paid, only from a bound payment: a shopper-made payment carrying an
+  // Authorization/Pending (if the platform ever persisted the sent state) says nothing about our rail.
+  test('an unbound /me Authorization/Pending yields nothing, not Pending', () => {
+    const forgedPending: PaymentLike = {
+      createdBy: meCreatedBy,
+      paymentMethodInfo: { paymentInterface: 'checkout-stripe' },
+      transactions: [tx('Authorization', 'Pending')],
+    };
+    expect(resolveTargetPaymentState([forgedPending], GROSS)).toBeUndefined();
+  });
+
+  test('an unbound charge does not create involvement; the bound pending authorization still yields Pending', () => {
+    const forged = forgedOursViaMe();
+    const realPendingTransfer = payment(tx('Authorization', 'Pending'));
+    expect(resolveTargetPaymentState([forged, realPendingTransfer], GROSS)).toBe('Pending');
   });
 });
 

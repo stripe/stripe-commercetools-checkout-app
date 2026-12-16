@@ -80,7 +80,7 @@ Setup correct environment variables: check `processor/src/config/config.ts` for 
 
 | Variable | Description | Default |
 | -------- | ----------- | ------- |
-| `STRIPE_API_VERSION` | Stripe API version for API requests | `2025-12-15.clover` |
+| `STRIPE_API_VERSION` | Stripe API version of the ephemeral keys handed to the client-side SDK; server-side Stripe calls use the version pinned in code | `2025-12-15.clover` |
 | `ALLOWED_ORIGINS` | Comma-separated list of allowed origins for CORS (e.g. POST /express-config). Requests must include an `Origin` header matching one of these values. Must not be left empty or unset. | — |
 | `STRIPE_EXPRESS_ELEMENT_OPTIONS` | Optional JSON configuration for the Express Checkout Element. Supported fields: `buttonHeight`, `buttonTheme`, `buttonType`, `emailRequired`, `layout`, `paymentMethodOrder`, `phoneNumberRequired`. Example: `{"buttonHeight":48,"emailRequired":true}` | — |
 
@@ -718,8 +718,9 @@ fix it: the ownership rule correctly declines a card, and retrying would hold th
 
 | At the moment the order is created | → `paymentState` |
 | --- | --- |
-| any of our payments has a `Charge/Success` | `Paid` |
-| else, any has an `Authorization/Pending` | `Pending` |
+| any of our payments that carry the connector binding has a `Charge/Success`, and the bound payments' charges cover the order's gross total | `Paid` |
+| the same, but the bound charges fall short | **nothing** (warn, manual review) |
+| else, any of our bound payments has an `Authorization/Pending` | `Pending` |
 | else `Authorization/Success` with no charge (manual capture) | **nothing** |
 | else (`Initial`, failures, no transactions) | **nothing** |
 

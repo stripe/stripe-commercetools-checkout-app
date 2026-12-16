@@ -2,6 +2,7 @@ import { FastifyError, type FastifyReply, type FastifyRequest } from 'fastify';
 
 import { FastifySchemaValidationError } from 'fastify/types/schema';
 import { log } from '../logger';
+import { errorLogFields, errorStack, isStripeError } from '../logger/error-log-fields';
 import {
   ErrorAuthErrorResponse,
   ErrorGeneral,
@@ -63,10 +64,22 @@ const transformErrorxToHTTPModel = (errors: Errorx[]): TErrorObject[] => {
   const errorObjectList: TErrorObject[] = [];
 
   for (const err of errors) {
+    // Never log the Errorx itself: its `cause` holds the original error (for a Stripe failure, the
+    // Stripe error with the full PaymentIntent, client_secret included) and the logger writes every
+    // own enumerable property. The cause is reduced to its scalars, plus its stack unless it is a Stripe
+    // error: for a plain error wrapped in the 500 below, the cause is the error actually thrown and its
+    // stack is the one that says where. The Errorx's own stack, privateMessage and privateFields stay.
+    const logFields = {
+      ...errorLogFields(err),
+      errorStack: errorStack(err),
+      privateMessage: err.privateMessage,
+      privateFields: err.privateFields,
+      ...(err.cause !== undefined && { cause: causeLogFields(err.cause) }),
+    };
     if (err.skipLog) {
-      log.debug(err.message, err);
+      log.debug(err.message, logFields);
     } else {
-      log.error(err.message, err);
+      log.error(err.message, logFields);
     }
 
     const tErrObj: TErrorObject = {
@@ -80,6 +93,12 @@ const transformErrorxToHTTPModel = (errors: Errorx[]): TErrorObject[] => {
 
   return errorObjectList;
 };
+
+// An Errorx's cause, reduced to its scalars, plus its stack when it is not a Stripe error.
+const causeLogFields = (cause: unknown) => ({
+  ...errorLogFields(cause),
+  ...(!isStripeError(cause) && { errorStack: errorStack(cause) }),
+});
 
 const transformValidationErrors = (errors: FastifySchemaValidationError[], req: FastifyRequest): Errorx[] => {
   const errorxList: Errorx[] = [];

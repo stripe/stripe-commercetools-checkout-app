@@ -18,12 +18,12 @@ that date; it is not visible in this code and can expire. Anything that could no
 
 | Path | How the host reaches the unit | Caller | Status | Source |
 | --- | --- | --- | --- | --- |
-| **A. commercetools Checkout, Complete Checkout** | Host backend creates a Checkout Session with the Application's `applicationKey` (§3.2); host browser calls the Checkout Browser SDK `checkoutFlow` (§4.10); Checkout loads the enabler, runs every step and creates the order (§5.5) | platform — Checkout's copy of the enabler calls the processor; your backend calls only commercetools, your browser only the Checkout SDK | supported | **Basis:** commercetools' documentation — `external` — `checkoutFlow` "initialize[s] the full checkout process"; confirmed 2026-10, https://docs.commercetools.com/checkout/browser-sdk. Checkout's order timing was measured against `order-subscriber/src/guard.ts:135-142`. The connector's own `README.md:146-150` (select it as the drop-in payment method in Checkout) is a source for the setup, not for the status |
+| **A. commercetools Checkout, Complete Checkout** | Host backend creates a Checkout Session with the Application's `applicationKey` (§3.2); host browser calls the Checkout Browser SDK `checkoutFlow` (§4.10); Checkout loads the enabler, runs every step and creates the order (§5.5) | platform — Checkout's copy of the enabler calls the processor; your backend calls only commercetools, your browser only the Checkout SDK | supported | **Basis for the status:** commercetools' documentation — `external` — `checkoutFlow` "initialize[s] the full checkout process"; confirmed 2026-10, https://docs.commercetools.com/checkout/browser-sdk — and observations recorded in the code with date and setting: Checkout's order timing measured three times on 2026-08-20 (`order-subscriber/src/guard.ts:185-192`), the bank-transfer flow measured "inside the commercetools overlay" on 2026-08-13 and 2026-08-17 (`enabler/src/dropin/dropin-embedded.ts:171-175`, `:191-199`). The connector's own `README.md:146-150` (select it as the drop-in payment method in Checkout) is a source for the setup, not for the status |
 | **B. commercetools Checkout, Payment Only** | Host runs its own address/shipping steps, then calls `paymentFlow` with a Checkout Session of a *Payment Only* Application; Checkout renders the payment step, creates the Payment and the Order | platform — as A | supported | **Basis: platform documentation only.** `external` — Payment Only mode "communicates with PSPs (to process the payment) and the Carts and Orders API (to create the Order)"; confirmed 2026-10, https://docs.commercetools.com/checkout/overview. This repository never mentions Payment Only, nothing in the code is specific to it, and no observation with this connector is recorded (§7) |
-| **C. commercetools Checkout Express** | Host calls `expressPayment.init()` once, then `expressPayment.mount()` (or `getAvailableMethods()` + `mountMethod()`) per placement (§4.11); Checkout drives the enabler's Express builder and creates the order | platform — as A; your Express callbacks, if you pass any, are invoked by Checkout (§4.11) | supported | **Basis: platform documentation.** `external` — two-step "Initialize once … Mount multiple times"; `express_payment_completed` carries `order.id`; confirmed 2026-10, https://docs.commercetools.com/checkout/browser-sdk. Corroborating, not a basis: `enabler/src/payment-enabler/payment-enabler.ts:415-418` ("Shaped for commercetools Checkout Express integration"); `enabler/README.md:39`. No observation of Express through Checkout is recorded |
+| **C. commercetools Checkout Express** | Host calls `expressPayment.init()` once, then `expressPayment.mount()` (or `getAvailableMethods()` + `mountMethod()`) per placement (§4.11); Checkout drives the enabler's Express builder and creates the order | platform — as A; your Express callbacks, if you pass any, are invoked by Checkout (§4.11) | supported | **Basis: platform documentation.** `external` — two-step "Initialize once … Mount multiple times"; `express_payment_completed` carries `order.id`; confirmed 2026-10, https://docs.commercetools.com/checkout/browser-sdk; Express Payments integrations take a connector (§2.5). Corroborating, not a basis: `enabler/src/payment-enabler/payment-enabler.ts:415-418` ("Shaped for commercetools Checkout Express integration"); `enabler/README.md:39`. No observation of Express through Checkout is recorded |
 | **D. Direct: host constructs the enabler, drop-in** | Host loads `connector-enabler.{es,umd}.js` from the deployment, creates a session itself, calls `new Enabler({...})` → `createDropinBuilder('embedded')` → `build()` → `mount()` → `submit()` | host browser (the enabler, from your page, calls the processor); your backend creates the session with commercetools | supported | **Basis: platform documentation of the template, not of this connector.** `external` — the payment-integration template's enabler is "suitable for direct integration in custom frontend applications"; confirmed 2026-10, https://docs.commercetools.com/connect/templates/payment-integration. This connector is laid out as that template is — an `enabler` assets application and a `processor` service (`connect.yaml:2-3`, `:33-35`) — but no direct host is recorded as observed. Corroborating, not a basis: `enabler/README.md:4` ("In cases connector is used directly and not through Checkout product, this connector UI can be loaded directly on frontend"). Reference implementation: `enabler/index.html:501-824` |
 | **E. Direct: Express with a session** | As D, then `createExpressBuilder('dropin')` → `build(ExpressOptions)` → `mount()` | host browser | unknown | **Only this repository's own documentation claims it:** `enabler/README.md:41`, `:45-55`; dev page `enabler/index.html:694-766`. The platform text cited for D does not mention Express, and the Express options are "shaped for commercetools Checkout" (`payment-enabler.ts:415-418`). The code implements it; nothing outside the repository says it is a supported use (§7) |
-| **F. Direct: Express before a session exists** (e.g. product page) | `new Enabler({ processorUrl })` with no `sessionId`; the enabler calls `POST /express-config`; the host creates cart and session inside `onPayButtonClick` | host browser — the only path where an unauthenticated browser call reaches the processor | unknown | **Only this repository's own documentation claims it:** `enabler/README.md:41`. Implemented at `enabler/src/payment-enabler/payment-enabler-mock.ts:236-238`, `:311-355`; nothing outside the repository says it is a supported use (§7) |
+| **F. Direct: Express before a session exists** (e.g. product page) | `new Enabler({ processorUrl })` with no `sessionId`; the enabler calls `POST /express-config`; the host creates cart and session inside `onPayButtonClick` | host browser — the only path where an unauthenticated browser call reaches the processor (§3.13) | unknown | **Only this repository's own documentation claims it:** `enabler/README.md:41`. Implemented at `enabler/src/payment-enabler/payment-enabler-mock.ts:236-238`, `:311-355`; nothing outside the repository says it is a supported use (§7) |
 | **G1. Host browser calls the processor's HTTP endpoints without the enabler** (own Stripe.js code) | `x-session-id` requests to `/config-element/payment`, `/payments`, `/confirmPayments/:id` from your page | host browser | works-unsupported | The session routes answer any origin (`processor/src/server/server.ts:40-43`, `origin: '*'`). They are documented in `processor/README.md:181-452`, but as called "from Checkout UI" (`processor/README.md:2`). Nothing states a contract for other callers, and Stripe Elements must be initialised with values that match the PaymentIntent the processor creates (capture method, `setup_future_usage`, amount) — §3.15 lists what the enabler does with Stripe.js that you would then have to do |
 | **G2. Host backend calls the processor's session endpoints** | The same `x-session-id` requests server-side: reading `/config-element/payment` or `/operations/config` (§2.4), or `POST /confirmPayments/:id` from a return-page handler (§5.4) | host backend | works-unsupported | Same basis as G1: the session hook does not distinguish callers (`processor/src/routes/stripe-payment.route.ts:54,80,102,400`; `processor/src/routes/operation.route.ts:41`), and no document states a contract for server-side callers |
 
@@ -39,7 +39,7 @@ confirmed 2026-10, https://docs.commercetools.com/checkout/connectors-and-applic
 
 **Which to choose.** If you run commercetools Checkout, use A, B or C: Checkout creates the session
 metadata, loads the bundle, creates the order and handles the return from redirect methods, and the
-connector's order-state logic was measured against Checkout's timing (`order-subscriber/src/guard.ts:135-142`).
+connector's order-state logic was measured against Checkout's timing (`order-subscriber/src/guard.ts:185-192`).
 If your storefront is the host (D–F), the payment component behaves the same, but **everything
 Checkout would have done around it becomes yours**. Of the direct paths, only D (drop-in) rests on
 platform documentation; E and F (Express without Checkout) are `unknown` — the code implements them
@@ -52,7 +52,7 @@ outside this repository:
 | Session and its metadata | Your backend creates one **Checkout Session** with `metadata.applicationKey` (§3.2); Checkout creates the connector's payment sessions itself (`external` — "It creates payment sessions for all active payment methods…"; confirmed 2026-10, https://docs.commercetools.com/checkout/browser-sdk) | Your backend calls the Sessions API with `processorUrl` / `allowedPaymentMethods` metadata (§3.2) |
 | What your browser code drives | The Checkout Browser SDK (§4.10–4.13) | The enabler (§4.1–4.9) |
 | Loading the bundle | Checkout | You (§4.0) |
-| Creating the Order | Checkout (§5.5) | You — the connector **never** creates orders (`processor/README.md:607-612`; `processor/src/services/stripe-payment.service.ts:2245-2251`) |
+| Creating the Order | Checkout (§5.5) | You — the connector **never** creates orders (`processor/README.md:607-612`; `processor/src/services/stripe-payment.service.ts:2276-2282`) |
 | `Order.paymentState` | Written by `order-subscriber` / processor on Checkout's timing (§5.5) | Depends on **when you create the order** — §5.3 |
 | Return from redirect methods | Checkout SDK re-entered with `paymentReference` (§5.4) | Your return page (§5.4) |
 | Error and pending screens | Checkout's success and error pages (A, B), plus Checkout Messages to your `onInfo`/`onError` (§4.12). Express (C) shows no error page — yours | Your UI, from `onComplete` / `onError` (§4.4, §4.7) |
@@ -72,7 +72,7 @@ outside this repository:
 | Stripe publishable key | Not needed by the host for the enabler — it fetches it (`…-mock.ts:357-367`, `:254-263`) | — | Only needed if your own code calls Stripe.js (e.g. a return page). Read it from `GET /operations/config` (§3.7) |
 | Host origin in `ALLOWED_ORIGINS` | Deployment configuration (`connect.yaml:93-95`) | operator | Only path F needs it (`POST /express-config`). All other processor routes answer any origin (`processor/src/server/server.ts:40-43`, `origin: '*'`) |
 | Registered payment-method domain in Stripe | Stripe Dashboard → Payment method domains, or `POST /v1/payment_method_domains` | operator | Required for Apple Pay; also listed for Google Pay, Link, PayPal, Klarna (`external`; confirmed 2026-10, https://docs.stripe.com/payments/payment-methods/pmd-registration?dashboard-or-api=api). Every domain and subdomain that shows the button, in sandbox and live (same source) |
-| A return page at `MERCHANT_RETURN_URL` | Deployment configuration (`connect.yaml:90-92`) | operator sets it; host implements the page | One URL per deployment unless the session principal supplies one (`processor/src/services/stripe-payment.service.ts:779`; §5.4). **Must be a valid absolute URL on every path, not only for redirects** — the enabler parses it before every confirmation (§5.4) |
+| A return page at `MERCHANT_RETURN_URL` | Deployment configuration (`connect.yaml:90-92`) | operator sets it; host implements the page | One URL per deployment unless the session principal supplies one (`processor/src/services/stripe-payment.service.ts:810`; §5.4). **Must be a valid absolute URL on every path, not only for redirects** — the enabler parses it before every confirmation (§5.4) |
 | **Paths A–C:** an active Checkout **Application** and its `applicationKey` | Merchant Center → Checkout → Add application (§2.5) | operator | Per Project; several allowed (per country, brand or domain). Its key goes into every Checkout Session (§3.2) |
 | **Paths A–C:** this connector added to the Application as a Payment Integration, activated | Application → Payment integrations tab (§2.5) | operator | Integrations and the Application are created **deactivated** (`external`; confirmed 2026-10, https://docs.commercetools.com/checkout/connectors-and-applications) |
 | **Paths A–C:** your site's origin in the Application's **Origin URLs** | Application settings (§2.5) | operator | Only listed origins "can use Checkout"; an "allow all" toggle exists, "recommended for test purposes only" (same source) |
@@ -123,10 +123,10 @@ editing configuration in Merchant Center triggers that redeploy by itself is not
 
 | Setting | How a host can read it | Notes |
 | --- | --- | --- |
-| Effective capture method, flow type (`deferred`/`pi_first`), billing-address collection, layout, `setup_future_usage`, appearance — **for this cart** | `GET /config-element/payment` with `x-session-id` (§3.8) | Includes per-cart `STRIPE_PAYMENT_BEHAVIOR_RULES` (`stripe-payment.service.ts:1880-1883`) |
-| Global capture method, publishable key, appearance, Express element options | `GET /operations/config` with `x-session-id` (§3.7) | `environment` here is `MOCK_ENVIRONMENT` (default `TEST`), not Stripe's mode (`stripe-payment.service.ts:216`) |
-| `MERCHANT_RETURN_URL` | Only in the `GET /payments` response (`merchantReturnUrl`) | **Do not probe with it**: the first call creates a PaymentIntent and a Payment on the cart (`stripe-payment.service.ts:875,900-942`); a repeat on an unchanged cart reuses that pair (§3.10) |
-| `ALLOWED_ORIGINS` | Probe `POST /express-config` with your `Origin`: 200 = allowed or list empty, 403 = not allowed (`processor/src/libs/fastify/cors/cors.ts:10-33`) | An empty list allows every origin (`cors.ts:12-15`) |
+| Effective capture method, flow type (`deferred`/`pi_first`), billing-address collection, layout, `setup_future_usage`, appearance — **for this cart** | `GET /config-element/payment` with `x-session-id` (§3.8) | Includes per-cart `STRIPE_PAYMENT_BEHAVIOR_RULES` (`stripe-payment.service.ts:1911-1914`) |
+| Global capture method, publishable key, appearance, Express element options | `GET /operations/config` with `x-session-id` (§3.7) | `environment` here is `MOCK_ENVIRONMENT` (default `TEST`), not Stripe's mode (`stripe-payment.service.ts:235`) |
+| `MERCHANT_RETURN_URL` | Only in the `GET /payments` response (`merchantReturnUrl`) | **Do not probe with it**: the first call creates a PaymentIntent and a Payment on the cart (`stripe-payment.service.ts:906,931-973`); a repeat on an unchanged cart reuses that pair (§3.10) |
+| `ALLOWED_ORIGINS` | Probe `POST /express-config` with your `Origin`: 200 = allowed, 403 = not allowed (`processor/src/libs/fastify/cors/cors.ts:10-33`) | |
 | Everything else | Deployment `details` / Merchant Center (§2.2) | Whether secured values are returned is not documented (§7) |
 
 ### 2.5 The Checkout Application and its `applicationKey` (paths A–C)
@@ -278,7 +278,7 @@ https://docs.commercetools.com/checkout/installing-checkout, unless noted.
   }
   ```
   `metadata.checkoutTransactionItemId` is optional and is copied onto the created Payment
-  (`processor/README.md:129`; read at `processor/src/services/stripe-payment.service.ts:903-905`).
+  (`processor/README.md:129`; read at `processor/src/services/stripe-payment.service.ts:934-936`).
 - **Response** — fields per commercetools' example (`external`; confirmed 2026-10, https://docs.commercetools.com/checkout/installing-checkout):
   ```json
   { "id": "<sessionId>", "expiryAt": "…", "createdAt": "…", "lastModifiedAt": "…",
@@ -286,8 +286,7 @@ https://docs.commercetools.com/checkout/installing-checkout, unless noted.
   ```
   `id` is what `new Enabler({ sessionId })` takes and what the enabler sends as `x-session-id`.
   The processor defines readers for `cartId`, `allowedPaymentMethods`, `paymentInterface`, `processorUrl`,
-  `merchantReturnUrl` and `checkoutTransactionItemId` on the session principal (`processor/src/libs/fastify/context/context.ts:47-82`);
-  only `cartId`, `merchantReturnUrl` and `checkoutTransactionItemId` are ever called (§4.14).
+  `merchantReturnUrl` and `checkoutTransactionItemId` on the session principal (`processor/src/libs/fastify/context/context.ts:47-82`).
 - **Errors:** non-2xx → no session; `enabler/dev-utils/session.js:56-58` throws "Not able to create session".
 - **Security:** verify the cart belongs to the requesting shopper before creating a session for it
   (`external` — compare `customerId`/`anonymousId`; confirmed 2026-10,
@@ -322,7 +321,7 @@ https://docs.commercetools.com/checkout/installing-checkout, unless noted.
   `cart` is required (`external`; confirmed 2026-10, https://docs.commercetools.com/api/projects/orders);
   the remaining `OrderFromCartDraft` fields were not confirmed in this research (§7).
 - **Response:** the Order; it carries the cart's payments in `paymentInfo` — each `GET /payments`
-  that created a Payment added one (`stripe-payment.service.ts:936-942`); a repeat that reused one
+  that created a Payment added one (`stripe-payment.service.ts:967-973`); a repeat that reused one
   added none (§3.10).
 - **When:** §5.3 — the moment you create the order decides whether `Order.paymentState` is ever set.
 
@@ -330,7 +329,7 @@ https://docs.commercetools.com/checkout/installing-checkout, unless noted.
 - **To:** `GET https://api.{region}.commercetools.com/{projectKey}/payments/{paymentReference}` · **From:** host backend
 - **Auth:** `Bearer` with `view_payments` or `manage_payments` (`external`; confirmed 2026-10, https://docs.commercetools.com/api/scopes)
 - **Request:** none beyond the path. `paymentReference` is the commercetools Payment id
-  (`stripe-payment.service.ts:957`) — from `onComplete`, or the `paymentReference` query parameter on the return URL (§5.4).
+  (`stripe-payment.service.ts:988`) — from `onComplete`, or the `paymentReference` query parameter on the return URL (§5.4).
 - **Response — the fields that matter:**
   ```json
   { "id": "<paymentReference>", "interfaceId": "pi_…",
@@ -346,7 +345,7 @@ https://docs.commercetools.com/checkout/installing-checkout, unless noted.
 #### 3.6 Set `Order.paymentState` yourself (only where the connector will not — §5.3)
 - **To:** `POST https://api.{region}.commercetools.com/{projectKey}/orders/{orderId}` · **From:** host backend
 - **Auth:** `Bearer` with `manage_orders`
-- **Request** — the same action the connector uses (`processor/src/services/stripe-payment.service.ts:2572-2581`):
+- **Request** — the same action the connector uses (`processor/src/services/stripe-payment.service.ts:2623-2632`):
   ```json
   { "version": 3, "actions": [ { "action": "changePaymentState", "paymentState": "Paid" } ] }
   ```
@@ -377,29 +376,30 @@ to the processor (3.7–3.13) carry the session id; its calls to Stripe (3.15) g
 
 #### Common processor error envelope
 
-Errors thrown inside the processor are serialised by `processor/src/libs/fastify/error-handler.ts:20-60`:
+Errors thrown inside the processor are serialised by `processor/src/libs/fastify/error-handler.ts:21-61`:
 
 ```json
 { "message": "Amount must be at least €0.50 eur", "statusCode": 400,
   "errors": [ { "code": "amount_too_small", "message": "Amount must be at least €0.50 eur" } ] }
 ```
 
-- A Stripe API failure keeps Stripe's HTTP status and `code` (`processor/src/clients/stripe.client.ts:19-27`,
+- A Stripe API failure keeps Stripe's HTTP status and `code` (`processor/src/clients/stripe.client.ts:38-46`,
   `processor/src/errors/stripe-api.error.ts:14-22`). The example's message text is illustrative.
 - An authentication failure (missing, unknown or unusable session) adds `error` and
-  `error_description` (`error-handler.ts:35-47`). A session the SDK cannot use answers
+  `error_description` (`error-handler.ts:36-48`). A session the SDK cannot use answers
   `401 Session is not active`, code `invalid_token` (`@commercetools/connect-payments-sdk` 1.5.0,
   `security/authn/session-header-authn-manager.js:31`, `errorx/errorx.js:65-73`). A session that is valid
   but not bound to a cart is rejected with the same 401 on all six session routes before any handler runs
   (`processor/src/libs/fastify/context/context.ts:42-56`, `processor/src/libs/fastify/hooks/cart-bound-session.hook.ts`).
-  This connector always receives a cart id, so this is a defensive check, not a flow a host has to handle.
-- Any other exception becomes 500 `Internal server error.` (`error-handler.ts:32`).
+  commercetools stated on 2026-10-26 that this connector always receives a cart id, so this is a
+  defensive check, not a flow a host has to handle.
+- Any other exception becomes 500 `Internal server error.` (`error-handler.ts:33`).
 
 #### 3.7 `GET /operations/config`
 - **To:** `{processorUrl}/operations/config` · **From:** enabler (browser); you may call it to read settings
 - **Auth:** `X-Session-Id: <sessionId>` (`processor/src/routes/operation.route.ts:38-52`)
 - **Request:** `GET /operations/config` with the header; no body.
-- **Response** (`processor/src/dtos/operations/config.dto.ts:6-18`; `stripe-payment.service.ts:213-222`):
+- **Response** (`processor/src/dtos/operations/config.dto.ts:6-18`; `stripe-payment.service.ts:232-241`):
   ```json
   { "environment": "TEST", "publishableKey": "pk_test_…", "captureMethod": "automatic",
     "appearance": "{\"theme\":\"night\"}", "expressElementOptions": "{\"buttonHeight\":48}" }
@@ -411,14 +411,14 @@ Errors thrown inside the processor are serialised by `processor/src/libs/fastify
 - **To:** `{processorUrl}/config-element/payment` · **From:** enabler during setup (`…-mock.ts:357-367`)
 - **Auth:** `X-Session-Id`
 - **Request:** `GET /config-element/payment` (the path segment is always `payment`, `…-mock.ts:141`).
-- **Response** (`processor/src/dtos/stripe-payment.dto.ts:46-58`; `stripe-payment.service.ts:1912-1924`):
+- **Response** (`processor/src/dtos/stripe-payment.dto.ts:46-58`; `stripe-payment.service.ts:1943-1955`):
   ```json
   { "cartInfo": { "amount": 12900, "currency": "EUR" },
     "appearance": "{\"theme\":\"night\"}", "captureMethod": "automatic",
     "layout": "{\"type\":\"tabs\",\"defaultCollapsed\":false}", "collectBillingAddress": "auto",
     "paymentElementOptions": "{}", "flowType": "deferred" }
   ```
-  `cartInfo.amount` is the cart payment amount in minor units (cents), unconverted. `setupFutureUsage` appears only when set and never under `pi_first` (`:1890-1893`).
+  `cartInfo.amount` is the cart payment amount in minor units (cents), unconverted. `setupFutureUsage` appears only when set and never under `pi_first` (`:1921-1924`).
 - **Errors:** session errors; cart read errors.
 
 #### 3.9 `GET /customer/session`
@@ -426,53 +426,52 @@ Errors thrown inside the processor are serialised by `processor/src/libs/fastify
 - **Auth:** `X-Session-Id`
 - **Request:** `GET /customer/session`.
 - **Response:** 204 for a cart without `customerId` (`processor/src/routes/stripe-payment.route.ts:62-68`;
-  `stripe-payment.service.ts:626-631`); otherwise 200
+  `stripe-payment.service.ts:657-662`); otherwise 200
   `{ "stripeCustomerId": "cus_…", "ephemeralKey": "ek_…", "sessionId": "cuss_…_secret_…" }`.
   For a logged-in customer the processor finds or **creates** a Stripe customer and stores its id on the
-  commercetools customer (`stripe-payment.service.ts:2852-2935`). Attach `customerId` only for the logged-in customer.
-- **Errors:** session errors per the envelope.
+  commercetools customer (`stripe-payment.service.ts:2903-2986`). Attach `customerId` only for the logged-in customer.
 
 #### 3.10 `GET /payments` — creates the PaymentIntent, or returns the cart's open one
 - **To:** `{processorUrl}/payments` · **From:** enabler — on `submit()` (deferred), at setup (`pi_first`), or on Express confirm
 - **Auth:** `x-session-id`; Express adds `x-express-checkout: true` and, when a Stripe customer was resolved at setup, `x-express-customer-session: true` (`enabler/src/express/dropin-express.ts:590-602`)
 - **Request:** `GET /payments` with headers; no body, no query (`processor/src/routes/stripe-payment.route.ts:77-94`).
-- **Response** (`processor/src/dtos/stripe-payment.dto.ts:32-38`; `stripe-payment.service.ts:955-961`):
+- **Response** (`processor/src/dtos/stripe-payment.dto.ts:32-38`; `stripe-payment.service.ts:986-992`):
   ```json
   { "sClientSecret": "pi_3Q…_secret_…", "paymentReference": "7c1d…-ct-payment-id",
     "merchantReturnUrl": "https://shop.example.com/checkout/return",
     "cartId": "a1b2c3d4-0000-4000-8000-000000000001",
     "billingAddress": "{\"name\":\"Ada Lovelace\",\"email\":\"ada@example.com\",…}" }
   ```
-  `billingAddress` is present only when the effective `collectBillingAddress` is not `auto` (`:1407-1413`).
+  `billingAddress` is present only when the effective `collectBillingAddress` is not `auto` (`:1438-1444`).
 - **Side effects:** a Stripe PaymentIntent for the cart's payment amount in minor units, verbatim
-  (`:777,1469-1470`), with `metadata.cart_id` set to the cart (`:1476`); a commercetools Payment with
-  `Authorization/Initial` and key `pi-create-{cartId}-{cartVersion}` added to the cart (`:897-942`);
-  `metadata.ct_payment_id` on the PaymentIntent (`:951`).
+  (`:808,1500-1501`), with `metadata.cart_id` set to the cart (`:1507`); a commercetools Payment with
+  `Authorization/Initial` and key `pi-create-{cartId}-{cartVersion}` added to the cart (`:928-973`);
+  `metadata.ct_payment_id` on the PaymentIntent (`:982`).
 - **A repeat does not always create a new pair.** Before creating, the processor
-  walks the cart's Payments (`:840-844` → `:1203-1352`):
+  walks the cart's Payments (`:871-875` → `:1234-1383`):
 
   | The cart already carries a Payment of this connector with `Authorization/Initial`, the same amount and currency, and its PaymentIntent is… | Result |
   | --- | --- |
-  | open (`requires_payment_method`, `requires_confirmation`, `requires_action`) and created with the same capture method, applied `setup_future_usage`, customer binding and shipping presence this request would use | **the same `sClientSecret` and `paymentReference` are returned**; nothing is created; log `Reusing the active payment already attached to the cart…` (`:1065-1076`). A missing `ct_payment_id` stamp is re-written first (`:1309-1328`) |
-  | `succeeded`, `requires_capture` or `processing` | **the call fails** — `Error('A payment is already in progress for this cart')` (`:1281-1283`, `:1056-1062`), which the error envelope turns into 500 `Internal server error.` (`processor/src/libs/fastify/error-handler.ts:32`) |
+  | open (`requires_payment_method`, `requires_confirmation`, `requires_action`) and created with the same capture method, applied `setup_future_usage`, customer binding and shipping presence this request would use | **the same `sClientSecret` and `paymentReference` are returned**; nothing is created; log `Reusing the active payment already attached to the cart…` (`:1096-1107`). A missing `ct_payment_id` stamp is re-written first (`:1340-1359`) |
+  | `succeeded`, `requires_capture` or `processing` | **the call fails** — `Error('A payment is already in progress for this cart')` (`:1312-1314`, `:1087-1093`), which the error envelope turns into 500 `Internal server error.` (`processor/src/libs/fastify/error-handler.ts:33`) |
   | anything else, or none qualifies | a new pair is created, as above |
 
   Two concurrent calls on the same cart version collide on the Payment key and the loser returns the
-  winner's pair (`stripe-payment.service.ts:921-934` → `:1086-1153`). So: changing the cart total, currency, or the configuration a rule
+  winner's pair (`stripe-payment.service.ts:952-965` → `:1117-1184`). So: changing the cart total, currency, or the configuration a rule
   resolves to between two calls yields a new pair; a decline (PaymentIntent back to
   `requires_payment_method`) followed by a retry on the same cart reuses it.
 - **What the cart must carry** (answers "which cart fields before `GET /payments`"):
 
   | Cart field | Required by this code? | Effect |
   | --- | --- | --- |
-  | The cart itself, its currency and total | yes | Amount is `getPaymentAmount` of the SDK (`stripe-payment.service.ts:777`); how the SDK computes it is not visible (§7). Stripe rejects amounts below its minimum (`external` — "The minimum amount is $0.50 US or equivalent"; confirmed 2026-10, https://docs.stripe.com/js/elements_object/update) — arrives as `onError` with code `amount_too_small` |
+  | The cart itself, its currency and total | yes | Amount is `getPaymentAmount` of the SDK (`stripe-payment.service.ts:808`); how the SDK computes it is not visible (§7). Stripe rejects amounts below its minimum (`external` — "The minimum amount is $0.50 US or equivalent"; confirmed 2026-10, https://docs.stripe.com/js/elements_object/update) — arrives as `onError` with code `amount_too_small` |
   | `country` (or store) | only if `STRIPE_PAYMENT_BEHAVIOR_RULES` is configured | Selects the per-cart rule; matched on `cart.country`, then `cart.store.key`, never on addresses (`processor/README.md:212`) |
-  | `shippingAddress` | no | When present (and not Express) it is sent as PaymentIntent `shipping` with `name = firstName + " " + lastName` (`stripe-payment.service.ts:776,1480,2982-3004`). Stripe marks `shipping.name` required (`external`; confirmed 2026-10, https://docs.stripe.com/api/payment_intents/create). Set first and last name on the address; whether an empty name is rejected was not tested (§7) |
+  | `shippingAddress` | no | When present (and not Express) it is sent as PaymentIntent `shipping` with `name = firstName + " " + lastName` (`stripe-payment.service.ts:807,1511,3033-3055`). Stripe marks `shipping.name` required (`external`; confirmed 2026-10, https://docs.stripe.com/api/payment_intents/create). Set first and last name on the address; whether an empty name is rejected was not tested (§7) |
   | `shippingMethod` | no | Not read by the processor |
-  | `customerEmail` | no | Used only when creating a Stripe customer (`stripe-payment.service.ts:2907`) and in `billingAddress` (`:3020`) |
-  | `billingAddress` | only when `collectBillingAddress` is `never` or `if_required` | Built from `billingAddress ?? shippingAddress` (`stripe-payment.service.ts:3006-3030`) and passed to `confirmPayment` as `billing_details` (`enabler/src/dropin/dropin-embedded.ts:161-165`). Stripe requires billing fields that the Payment Element was told not to collect (`external` — "Billing fields that are omitted in the Payment Element via the `fields` option required"; confirmed 2026-10, https://docs.stripe.com/js/payment_intents/confirm_payment) |
-  | `customerId` | no | Enables saved methods and binds a Stripe customer; anonymous carts work (`stripe-payment.service.ts:775`, `:2969-2980` tolerate a missing customer) |
-- **Errors:** session errors; Stripe errors with Stripe's status and `code` (`stripe-payment.service.ts:878-880`); 500
+  | `customerEmail` | no | Used only when creating a Stripe customer (`stripe-payment.service.ts:2958`) and in `billingAddress` (`:3071`) |
+  | `billingAddress` | only when `collectBillingAddress` is `never` or `if_required` | Built from `billingAddress ?? shippingAddress` (`stripe-payment.service.ts:3057-3081`) and passed to `confirmPayment` as `billing_details` (`enabler/src/dropin/dropin-embedded.ts:161-165`). Stripe requires billing fields that the Payment Element was told not to collect (`external` — "Billing fields that are omitted in the Payment Element via the `fields` option required"; confirmed 2026-10, https://docs.stripe.com/js/payment_intents/confirm_payment) |
+  | `customerId` | no | Enables saved methods and binds a Stripe customer; anonymous carts work (`stripe-payment.service.ts:806`, `:3020-3031` tolerate a missing customer) |
+- **Errors:** session errors; Stripe errors with Stripe's status and `code` (`stripe-payment.service.ts:909-911`); 500
   `Internal server error.` when a payment is already in progress for the cart (above). The drop-in
   passes the parsed body to `onError` (`enabler/src/dropin/dropin-embedded.ts:136-139`).
 
@@ -488,16 +487,16 @@ Errors thrown inside the processor are serialised by `processor/src/libs/fastify
   { "paymentIntent": "pi_3Q…" }
   ```
 - **Response** (`processor/src/routes/stripe-payment.route.ts:119-146`):
-  - `200 { "outcome": "approved" }` — PaymentIntent `succeeded` or `requires_capture`; writes `Authorization/Success` (`stripe-payment.service.ts:1658-1669`)
-  - `202 { "outcome": "pending" }` — `processing`, or a bank transfer awaiting funds; writes `Authorization/Pending` (`:1653-1656`)
-  - `400 { "outcome": "rejected", "error": "Payment confirmation failed" }` — the session cart does not reference the Payment (`:1572`, `:1686-1695`), Stripe unreachable, any other status, `metadata.ct_payment_id` ≠ path id or `metadata.cart_id` ≠ session cart (`:1712-1738`), amount or currency ≠ `amountPlanned` (`:1572-1630`). A 200 means the Payment is on the session cart and its PaymentIntent was created for that cart
+  - `200 { "outcome": "approved" }` — PaymentIntent `succeeded` or `requires_capture`; writes `Authorization/Success` (`stripe-payment.service.ts:1689-1700`)
+  - `202 { "outcome": "pending" }` — `processing`, or a bank transfer awaiting funds; writes `Authorization/Pending` (`:1684-1687`)
+  - `400 { "outcome": "rejected", "error": "Payment confirmation failed" }` — the session cart does not reference the Payment (`:1603`, `:1717-1726`), Stripe unreachable, any other status, `metadata.ct_payment_id` ≠ path id or `metadata.cart_id` ≠ session cart (`:1743-1769`), amount or currency ≠ `amountPlanned` (`:1603-1661`). A 200 means the Payment is on the session cart and its PaymentIntent was created for that cart
 - **Errors:** session errors per the envelope.
 
 #### 3.12 `GET /express-payment-data`
 - **To:** `{processorUrl}/express-payment-data` · **From:** enabler after each Express shipping change
 - **Auth:** `x-session-id`
 - **Request:** `GET /express-payment-data`.
-- **Response** (`processor/src/dtos/stripe-payment.dto.ts:75-108`; `stripe-payment.service.ts:1789-1853`):
+- **Response** (`processor/src/dtos/stripe-payment.dto.ts:75-108`; `stripe-payment.service.ts:1820-1884`):
   ```json
   { "totalPrice": { "centAmount": 13900, "currencyCode": "EUR", "fractionDigits": 2 },
     "currencyCode": "EUR",
@@ -505,12 +504,12 @@ Errors thrown inside the processor are serialised by `processor/src/libs/fastify
       { "name": "Subtotal", "amount": { "centAmount": 12900, "currencyCode": "EUR", "fractionDigits": 2 }, "type": "SUBTOTAL" },
       { "name": "Standard", "amount": { "centAmount": 1000, "currencyCode": "EUR", "fractionDigits": 2 }, "type": "SHIPPING" } ] }
   ```
-  With a `taxedPrice` the lines are `SUBTOTAL` (net) and `TAX` instead (`:1812-1826`).
+  With a `taxedPrice` the lines are `SUBTOTAL` (net) and `TAX` instead (`:1843-1857`).
 - **Errors:** non-OK → the enabler raises "Failed to get express amount from processor" and rejects the wallet event.
 
 #### 3.13 `POST /express-config` (path F only)
 - **To:** `{processorUrl}/express-config` · **From:** enabler when constructed without `sessionId`
-- **Auth:** none; the `Origin` header must be listed in `ALLOWED_ORIGINS`, unless that list is empty (`processor/src/libs/fastify/cors/cors.ts:10-33`)
+- **Auth:** none; the `Origin` header must be listed in `ALLOWED_ORIGINS` (`processor/src/libs/fastify/cors/cors.ts:10-33`)
 - **Request:**
   ```
   POST /express-config
@@ -706,14 +705,14 @@ https://docs.stripe.com/js/elements_object/express_checkout_element_click_event)
 `onPayButtonClick` → `shippingaddresschange` → your three shipping callbacks → `GET /express-payment-data`
 → wallet updated → (optional `shippingratechange`) → `confirm` → `elements.submit()` → `onPaymentSubmit`
 → `GET /payments` with `x-express-checkout: true` (PaymentIntent without `shipping`,
-`stripe-payment.service.ts:1480`) → `stripe.confirmPayment` → `POST /confirmPayments/:id` → callbacks (§4.7).
+`stripe-payment.service.ts:1511`) → `stripe.confirmPayment` → `POST /confirmPayments/:id` → callbacks (§4.7).
 `cancel` resets to the constructor's session id and calls the constructor's `onError` with an Error
 whose `name` is `'CANCEL'` (`dropin-express.ts:354-359`) — revert any cart changes you made for the
 wallet if you need to.
 
 **Path F caveat:** without a session, Elements use the **global** capture method from
 `/express-config` (`…-mock.ts:344`; `dropin-express.ts:130`), while the PaymentIntent uses the per-cart
-rule (`stripe-payment.service.ts:778`). Stripe says the two "should match" (`external`; confirmed
+rule (`stripe-payment.service.ts:809`). Stripe says the two "should match" (`external`; confirmed
 2026-10, https://docs.stripe.com/js/elements_object/update). If `STRIPE_PAYMENT_BEHAVIOR_RULES` overrides
 `captureMethod` for your carts, prefer path E.
 
@@ -755,7 +754,7 @@ Wallet sheets use the device language regardless (same source).
 Every amount crossing this surface is an **integer in the currency's minor unit**, exactly as
 commercetools stores `centAmount`: `initialAmount.centAmount`, `ExpressShippingOptionData.amount.centAmount`,
 `/config-element` `cartInfo.amount`, `/express-payment-data` amounts, and the PaymentIntent `amount`
-(`stripe-payment.service.ts:1469`). The connector never divides by 10^fractionDigits. Stripe's line
+(`stripe-payment.service.ts:1500`). The connector never divides by 10^fractionDigits. Stripe's line
 items and Elements amount are "in the currency's subunit" (`external`; confirmed 2026-10,
 https://docs.stripe.com/js/elements_object/express_checkout_element_click_event). Do not convert to decimals.
 
@@ -858,7 +857,7 @@ Your callbacks update the cart through your backend (§3.3). How Checkout maps a
 item's `isSelected`, or your callback's rejection, onto the enabler is not documented (§7).
 
 **What the enabler underneath does that you will see on C** (from this repository): the PaymentIntent
-is created without shipping (`processor/src/services/stripe-payment.service.ts:1480`); a pending
+is created without shipping (`processor/src/services/stripe-payment.service.ts:1511`); a pending
 confirmation is reported as success; confirm-stage failures lose the original
 Stripe error (§4.6); on success the enabler calls **both** `onComplete` callbacks (§4.7). How Checkout
 turns those into `express_payment_completed` / `express_payment_failed` is not documented (§7) — treat
@@ -927,8 +926,8 @@ current SDK emits was not tested (§7). Match on both spellings for these, and d
 `payment_completed`. All outcome codes in the table above appear identically on both pages.
 
 **How enabler behaviour reaches these Messages.** The only evidence in this repository: a drop-in
-`onError` "surfaced as `payment_failed` on the host" (`enabler/src/dropin/dropin-embedded.ts:191-199`).
-The mapping of the drop-in's `onComplete({ isSuccess: false })`
+`onError` "surfaced as `payment_failed` on the host" (`enabler/src/dropin/dropin-embedded.ts:191-199`,
+measured inside the commercetools overlay). The mapping of the drop-in's `onComplete({ isSuccess: false })`
 (pending) and of Express's double `onComplete` is not documented (§7).
 
 ### 4.13 Lifecycle and teardown
@@ -1005,8 +1004,8 @@ URL — keep it yourself.
 
 | Transactions on the Payment | Means | Written by |
 | --- | --- | --- |
-| `Authorization/Initial` only | PaymentIntent created, nothing confirmed (abandoned attempt, or a redirect not yet returned) | `GET /payments` (`stripe-payment.service.ts:912-919`) |
-| `Authorization/Success`, no `Charge` | Authorised; with `automatic` capture the charge webhook is still on its way; with `manual` capture it waits for a merchant capture | `/confirmPayments` (`:1658-1667`) |
+| `Authorization/Initial` only | PaymentIntent created, nothing confirmed (abandoned attempt, or a redirect not yet returned) | `GET /payments` (`stripe-payment.service.ts:943-950`) |
+| `Authorization/Success`, no `Charge` | Authorised; with `automatic` capture the charge webhook is still on its way; with `manual` capture it waits for a merchant capture | `/confirmPayments` (`:1689-1698`) |
 | `Charge/Success` | Paid | webhook `payment_intent.succeeded` (`README.md:81`) |
 | `Authorization/Pending` | Async rail in flight (bank transfer, crypto) | `/confirmPayments` 202 or webhook `processing` / bank-transfer `requires_action` (`README.md:83-84`) |
 | `Authorization/Failure` | Declined, failed or cancelled | webhook `payment_failed` / `canceled` (`README.md:80,82`) |
@@ -1018,26 +1017,28 @@ A cart can carry several Payments from retried attempts; judge the newest one, o
 
 **The connector by itself:** records every transaction above from Stripe webhooks; writes
 `Order.paymentState` through two writers — the `order-subscriber` at `OrderCreated`
-(`Paid` if one of this connector's Payments has Charge/Success **and the order's charges cover its
-gross total**, else `Pending` if one has Authorization/Pending, else nothing; only onto an unset
-state — `order-subscriber/src/guard.ts:189-206`) and the processor on later webhooks, but for
+(`Paid` if one of this connector's Payments carrying the connector binding has Charge/Success **and
+the order's bound charges cover its gross total**, else `Pending` if one such Payment has
+Authorization/Pending, else nothing; only onto an unset
+state — `order-subscriber/src/guard.ts:249-270`) and the processor on later webhooks, but for
 `Paid`/`Failed` **only on orders it "owns"**: already `Pending`, or a Payment with
-`Authorization/Pending` (`stripe-payment.service.ts:2307-2322,2472-2483`). It never creates an order.
+`Authorization/Pending` (`stripe-payment.service.ts:2338-2353,2505-2516`). It never creates an order.
 The rules are in `business-rules/order-payment-state.md` — *unset-only* (the subscriber writes
 only onto an unset state, `Paid` outranking `Pending`; Rule 6 "The subscriber records what is true at `OrderCreated`, onto an
 empty field only"), *auth-without-charge* (an authorization without a charge leaves the order unset;
 same Rule 6, manual-capture row) and *ownership* (the processor writes a terminal state only on an
 order it owns; Rule 2 "The connector owns the order state only for asynchronous rails").
 
-**Coverage.** Both writers require the settled money to cover the order's
-tax-inclusive gross (`order.taxedPrice?.totalGross ?? order.totalPrice`), in the same currency,
-summed over **all** the order's Payments so split tender counts. The subscriber sums persisted
-`Charge/Success` transactions (`order-subscriber/src/guard.ts:81-130`, `:201-202`;
-`order-subscriber/src/clients/order.client.ts:77-78`); the processor uses the PaymentIntent's
-`amount_received` plus the other Payments' charges (`stripe-payment.service.ts:2346-2369`,
-`:2500-2513`; shared rule `processor/src/utils.ts:200-206`; `business-rules/order-payment-state.md`
-Rule 9 "`Paid` is written only when settled money covers the order's gross total"). Short coverage leaves `paymentState`
-**unset** — not `Pending` — with a warning, for manual review. A host that sets an order total above
+**Coverage.** Both writers also require the charges to cover the order's gross
+(`order.taxedPrice?.totalGross ?? order.totalPrice`), in the same currency, summed over the order's
+Payments so split tender counts — only Payments that carry the connector binding. The subscriber sums persisted `Charge/Success` transactions (`order-subscriber/src/guard.ts:88-180`, `:264-266`;
+`order-subscriber/src/clients/order.client.ts:82-83`); the processor uses the PaymentIntent's
+`amount_received` plus the other bound Payments' charges (`stripe-payment.service.ts:2377-2402`,
+`:2536-2564`; shared rule `processor/src/utils.ts:241-247`; `business-rules/order-payment-state.md`
+Rule 9). Short coverage leaves `paymentState`
+**unset** — not `Pending` — with a warning, for manual review; when another Payment of the order has a
+settled charge but no binding, a separate line (`Charge/Success ignored: its payment does not carry the
+connector binding`) names it, and the money may be complete. A host that sets an order total above
 what was charged (a cart changed after payment, a discount applied after the charge) gets no
 `paymentState`.
 
@@ -1047,9 +1048,9 @@ what was charged (a cart changed after payment, a discount applied after the cha
 | Rail | If you create the order… | `paymentState` you get | Recommendation |
 | --- | --- | --- | --- |
 | Card / wallet, `automatic` capture | right on `onComplete(true)` — before the `succeeded` webhook has written `Charge/Success` | **none, permanently**: the subscriber sees only `Authorization/Success` (*auth-without-charge*), and the later webhook is not "owned" (*ownership*) | Either wait until the Payment shows `Charge/Success` (poll §3.5), then create the order — the subscriber writes `Paid`; or create it at once and write `Paid` yourself (§3.6) when `Charge/Success` appears |
-| Card / wallet, `automatic` capture | after `Charge/Success` is on the Payment | `Paid` (subscriber), if the charges cover the order total (*Coverage* above) | This is the timing commercetools Checkout produced in measurements (333–877 ms after `Charge/Success`, `order-subscriber/src/guard.ts:135-142`) |
-| `manual` capture | any time | none — deliberately (*auth-without-charge*) | Set it yourself if you need one (`BalanceDue` is out of the connector's scope, `order-subscriber/src/guard.ts:148-155`) |
-| Bank transfer / crypto (drop-in `onComplete(false)`) | on the pending signal | `Pending` (subscriber); later `Paid` by the processor, because the Payment has `Authorization/Pending` (*ownership*), if the settled amount covers the order (*Coverage* above) | Create the order on pending, as Checkout does (`stripe-payment.service.ts:2235-2238`). The cart stays mutable meanwhile (`processor/src/routes/stripe-payment.route.ts:302-308`) |
+| Card / wallet, `automatic` capture | after `Charge/Success` is on the Payment | `Paid` (subscriber), if the charges cover the order total (*Coverage* above) | This is the timing commercetools Checkout produced in measurements (333–877 ms after `Charge/Success`, `order-subscriber/src/guard.ts:185-192`) |
+| `manual` capture | any time | none — deliberately (*auth-without-charge*) | Set it yourself if you need one (`BalanceDue` is out of the connector's scope, `order-subscriber/src/guard.ts:198-205`) |
+| Bank transfer / crypto (drop-in `onComplete(false)`) | on the pending signal | `Pending` (subscriber); later `Paid` by the processor, because the Payment has `Authorization/Pending` (*ownership*), if the settled amount covers the order (*Coverage* above) | Create the order on pending, as Checkout does (`stripe-payment.service.ts:2266-2269`). The cart stays mutable meanwhile (`processor/src/routes/stripe-payment.route.ts:302-308`) |
 | Declined | — | — | Do not create an order; the shopper retries on the same cart and session. The declined PaymentIntent is back in `requires_payment_method`, so the retry reuses it and its Payment unless the amount or configuration changed (§3.10) |
 | Redirect-based | after the return page established the result | as the rows above, by the final transaction | §5.4 |
 
@@ -1060,7 +1061,7 @@ creating it "asynchronously … based on payment transaction changes" (`PaymentT
 ### 5.4 After a redirect-based payment
 
 - The return URL is the session principal's `merchantReturnUrl` if present, else `MERCHANT_RETURN_URL`
-  (`stripe-payment.service.ts:779`). How a session obtains a principal `merchantReturnUrl` is not
+  (`stripe-payment.service.ts:810`). How a session obtains a principal `merchantReturnUrl` is not
   visible in this code (`processor/.env.template:12-13` calls the env var a fallback "if no
   merchantReturnUrl is provided in the session"); for paths A–C see §5.4.1, for D–F §7.
 - The enabler appends `cartId` and `paymentReference` (`dropin-embedded.ts:152-154`;
@@ -1101,7 +1102,7 @@ URL on every path — **it governs every payment**, not only redirects.
 - **This connector's side.** Its "return URL set at install" is `MERCHANT_RETURN_URL`
   (`connect.yaml:90-92`). Its only other input is the session principal's `merchantReturnUrl`, which
   wins when present (`processor/src/libs/fastify/context/context.ts:79-82`;
-  `processor/src/services/stripe-payment.service.ts:779`). Checkout creates the sessions the connector
+  `processor/src/services/stripe-payment.service.ts:810`). Checkout creates the sessions the connector
   sees (§1), so the principal value is where an Application override would have to arrive.
 - **Observed, not documented:** on path A, Checkout supplies a valid principal `merchantReturnUrl`.
   A deployment whose `MERCHANT_RETURN_URL` is not a valid URL processes payments on path A
@@ -1111,9 +1112,9 @@ URL on every path — **it governs every payment**, not only redirects.
   has no return-URL field (§3.2.1), so the host cannot supply one per session.
 - **How to find out on a deployment, without guessing:** the processor logs the effective value at
   `info` on every `GET /payments` that creates a Payment — message `commercetools Payment and initial
-  transaction created.`, field `merchantReturnUrl` (`processor/src/services/stripe-payment.service.ts:944-949`);
+  transaction created.`, field `merchantReturnUrl` (`processor/src/services/stripe-payment.service.ts:975-980`);
   a call that reuses the cart's open Payment logs `Reusing the active payment…` **without** that field
-  (`:1065-1069`) — and returns it
+  (`:1096-1100`) — and returns it
   in every `GET /payments` response (`merchantReturnUrl`, §3.10), visible in the browser's network tab
   during a test payment. Because an invalid value fails every payment (above), **a single successful
   test-card payment on path A proves the effective URL is valid**, and the log line shows whether it
@@ -1134,7 +1135,7 @@ order on this path.
 
 ### 5.5 Outcome on paths A–C
 
-**Who creates the order:** Checkout. The connector never does (`processor/src/services/stripe-payment.service.ts:2245-2251`),
+**Who creates the order:** Checkout. The connector never does (`processor/src/services/stripe-payment.service.ts:2276-2282`),
 and the payment-integration template puts cart-to-order conversion out of the connector's scope
 (`external` — "Creating an Order from a Cart … is not in the scope of the payment integration
 template"; confirmed 2026-10, https://docs.commercetools.com/connect/templates/payment-integration).
@@ -1144,9 +1145,9 @@ With `futureOrderNumber` in the session, that is the order's `orderNumber` (§3.
 
 | Situation | Message(s) to the host | Order | `Order.paymentState` (this connector) |
 | --- | --- | --- | --- |
-| Card / wallet, `automatic` capture | `order_created` and `checkout_completed` (A, B) or `express_payment_completed` (C), each with `order.id` | created by Checkout after the charge | `Paid`, written by `order-subscriber` at `OrderCreated` — **because** Checkout created the order 333–877 ms after `Charge/Success` in the connector's measurements (`order-subscriber/src/guard.ts:135-142`). This is observed timing, not a documented contract: an order created before `Charge/Success` is recorded would stay unset (§5.3, first row). It also requires the charges to cover the order's gross total (§5.3, *Coverage*) |
+| Card / wallet, `automatic` capture | `order_created` and `checkout_completed` (A, B) or `express_payment_completed` (C), each with `order.id` | created by Checkout after the charge | `Paid`, written by `order-subscriber` at `OrderCreated` — **because** Checkout created the order 333–877 ms after `Charge/Success` in the connector's measurements (`order-subscriber/src/guard.ts:185-192`). This is observed timing, not a documented contract: an order created before `Charge/Success` is recorded would stay unset (§5.3, first row). It also requires the charges to cover the order's gross total (§5.3, *Coverage*) |
 | `manual` capture | as above | created | none — deliberately (`business-rules/order-payment-state.md`, *auth-without-charge*, §5.3) |
-| Bank transfer awaiting funds (drop-in) | not established which Message (§7) | created **at the pending signal** — measured in the same second as `payment_intent.requires_action` (`processor/src/services/stripe-payment.service.ts:2234-2238`) | `Pending` (subscriber), later `Paid` by the processor when the money lands and covers the order (§5.3, *ownership*, *Coverage*) |
+| Bank transfer awaiting funds (drop-in) | not established which Message (§7) | created **at the pending signal** — measured in the same second as `payment_intent.requires_action` (`processor/src/services/stripe-payment.service.ts:2265-2269`) | `Pending` (subscriber), later `Paid` by the processor when the money lands and covers the order (§5.3, *ownership*, *Coverage*) |
 | Declined / failed | `payment_failed` (payload: the Payment's `id`); Express `express_payment_failed` | none | — . The drop-in's `onError` is what produces `payment_failed` (§4.12) |
 | Cancelled | `payment_cancelled`, `checkout_cancelled`, `express_payment_cancelled` | none | — |
 | Payment approved, order **not** created | `order_creation_error` (`paymentReference`, `sessionId`, `errors`) | none | — . The money may be taken and nothing in this connector creates the order or refunds automatically; handle it in your operations (§7) |
@@ -1179,7 +1180,7 @@ whether Checkout emits them for payments processed by this connector was not tes
 | Wallets (Express, Apple Pay, Google Pay) | HTTPS is required "in development and in production"; use a tunnel such as ngrok, and **register the tunnel's domain** in your Stripe sandbox | `external`; confirmed 2026-10, https://docs.stripe.com/elements/express-checkout-element/accept-a-payment?payment-ui=elements, https://docs.stripe.com/payments/payment-methods/pmd-registration?dashboard-or-api=api |
 | Apple Pay testing | Supported Safari/device with an active card in Apple Wallet; test keys turn a real card into a test token; or set `paymentMethods.applePay: 'always'` to drop the saved-card requirement | `external`; confirmed 2026-10, https://docs.stripe.com/elements/express-checkout-element/accept-a-payment?payment-ui=elements. Note `paymentMethods` is **not** among the Express options this enabler forwards (`…-mock.ts:21-28`) |
 | Google Pay testing | Supported browser, registered domain, a card in Google Pay. (The connector's README says Google Pay needs no domain setup, `enabler/README.md:35`; Stripe's current testing guidance says to be on a registered domain) | same source |
-| Redirect methods locally | The return goes to the **deployed** `MERCHANT_RETURN_URL`, not to localhost, unless the session principal supplies one (§5.4) | `stripe-payment.service.ts:779` |
+| Redirect methods locally | The return goes to the **deployed** `MERCHANT_RETURN_URL`, not to localhost, unless the session principal supplies one (§5.4) | `stripe-payment.service.ts:810` |
 | Paths A–C from `localhost` | The Application's **Origin URLs** must admit your page. The documented pattern requires a dotted host with a TLD (`([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}`), so `http://localhost:3000` does not match it as written: use the **allow all origins** toggle on a test Application ("recommended for test purposes only"), or a tunnel domain listed explicitly. Prefer a separate test Application over loosening the production one | `external`; confirmed 2026-10, https://docs.commercetools.com/checkout/connectors-and-applications. That `localhost` is rejected is read from the pattern, not tested |
 | Paths A–C: redirects locally | The shopper returns to the Application's Payment return URL or the deployment's `MERCHANT_RETURN_URL` — not to localhost unless one of those points there (§5.4.1). Re-enter `checkoutFlow` with `paymentReference` on that page | §5.4.1 |
 | Paths A–C: seeing what happens | `logInfo: true, logWarn: true, logError: true` print every Checkout Message to the console; the enabler's processor calls (§3.7–3.11) appear in the network tab | `external`; confirmed 2026-10, https://docs.commercetools.com/checkout/browser-sdk |
@@ -1204,8 +1205,7 @@ whether Checkout emits them for payments processed by this connector was not tes
 - **Paths D–F: whether `metadata.processorUrl` / `allowedPaymentMethods` are required or validated** by the
   Sessions API or the SDK's session hook for a non-Checkout session, and whether `applicationKey` is
   required there — this repository sends the former and omits the latter; not confirmed against the
-  current Sessions API. (The Checkout Session body for A–C is documented — §3.2.1.) This repository's
-  own code never reads them (§4.14).
+  current Sessions API. (The Checkout Session body for A–C is documented — §3.2.1.)
 - **Whether Express without commercetools Checkout (paths E, F) is a supported use** — only this
   repository's README describes it, so its §1 status is `unknown`. No platform page read mentions it,
   and no direct host (D, E or F) is recorded as observed.

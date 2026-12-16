@@ -10,17 +10,17 @@
 ### Webhook-driven (crypto — redirect)
 
 1. Buyer selects crypto; `stripe.confirmPayment` → PI `requires_action` (`redirect_to_url`); the buyer is redirected to the wallet page and deposits funds — Stripe-side
-2. `payment_intent.processing`: the route first reflects `Order.paymentState → Pending` (best-effort, retried while the order does not exist yet), then dispatches to `processStripeEvent()` — `processor/src/routes/stripe-payment.route.ts:276-282`; `processor/src/services/stripe-payment.service.ts:2409-2449`
+2. `payment_intent.processing`: the route first reflects `Order.paymentState → Pending` (best-effort, retried while the order does not exist yet), then dispatches to `processStripeEvent()` — `processor/src/routes/stripe-payment.route.ts:276-282`; `processor/src/services/stripe-payment.service.ts:2442-2482`
 3. Converter maps it to a single `Authorization/Pending`; amount from `data.amount` (not `amount_received`, which is `0` while processing) — `processor/src/services/converters/stripeEventConverter.ts:289-302`
-4. Dedup: `hasTransactionInState()` skips the write if a `Charge/Success` or `Authorization/Pending` already exists (the sync gate may have written it first for non-redirect methods) — `processor/src/services/stripe-payment.service.ts:2040-2045,2134-2157`
-5. `payment_intent.succeeded` (+ `charge.succeeded`): the order axis runs first — ownership (order already `Pending`, or the Payment carries `Authorization/Pending`) and coverage (`amount_received` plus other payments' charges ≥ order gross) gate a `Paid` write — `processor/src/routes/stripe-payment.route.ts:261-275`; `processor/src/services/stripe-payment.service.ts:2307-2371`
+4. Dedup: `hasTransactionInState()` skips the write if a `Charge/Success` or `Authorization/Pending` already exists (the sync gate may have written it first for non-redirect methods) — `processor/src/services/stripe-payment.service.ts:2071-2076,2165-2188`
+5. `payment_intent.succeeded` (+ `charge.succeeded`): the order axis runs first — ownership (order already `Pending`, or the Payment carries `Authorization/Pending`) and coverage (`amount_received` plus the charges of other payments that carry the connector binding ≥ order gross) gate a `Paid` write — `processor/src/routes/stripe-payment.route.ts:261-275`; `processor/src/services/stripe-payment.service.ts:2338-2404`
 6. Converter emits `Charge/Success` (amount from `amount_received`) — `processor/src/services/converters/stripeEventConverter.ts:280-288`
-7. If an `Authorization/Pending` exists it is transitioned to `Success` (best-effort — a failure is logged and does not block). Log line: `Transitioned pending authorization to Success after payment_intent.succeeded` — `processor/src/services/stripe-payment.service.ts:2085-2087,2198-2228`
+7. If an `Authorization/Pending` exists it is transitioned to `Success` (best-effort — a failure is logged and does not block). Log line: `Transitioned pending authorization to Success after payment_intent.succeeded` — `processor/src/services/stripe-payment.service.ts:2116-2118,2229-2259`
 
 ### Synchronous gate variant (non-redirect async methods)
 
-8. For methods that confirm synchronously through `POST /confirmPayments/:id`, `updatePaymentIntentStripeSuccessful()` runs the validation (see `business-rules/payment-lifecycle.md` Rules 2 & 8, and `process-standard-payment.md` step 21) and, when the PI is `processing` — or `requires_action` with bank-transfer instructions — writes `Authorization/Pending` only (deduped) and returns `PENDING` (HTTP 202) — `processor/src/services/stripe-payment.service.ts:1596-1608,1653-1656,1755-1780`; `processor/src/routes/stripe-payment.route.ts:124-126`
-9. The drop-in branches on the outcome — a `pending` result calls `onComplete({ isSuccess: false })`, not success (no premature fulfillment) — `enabler/src/dropin/dropin-embedded.ts:257-266`. Express treats the same 202 as success (`process-express-checkout.md`)
+8. For methods that confirm synchronously through `POST /confirmPayments/:id`, `updatePaymentIntentStripeSuccessful()` runs the validation (see `business-rules/payment-lifecycle.md` Rules 2 & 8, and `process-standard-payment.md` step 21) and, when the PI is `processing` — or `requires_action` with bank-transfer instructions — writes `Authorization/Pending` only (deduped) and returns `PENDING` (HTTP 202) — `processor/src/services/stripe-payment.service.ts:1627-1639,1684-1687,1786-1811`; `processor/src/routes/stripe-payment.route.ts:124-126`
+9. The drop-in branches on the outcome — a `pending` result calls `onComplete({ isSuccess: false })`, not success (no premature fulfillment) — `enabler/src/dropin/dropin-embedded.ts:257-266`
 
 ### Failure / cancellation
 
@@ -30,11 +30,10 @@
 
 | Condition | Behavior | File |
 |---|---|---|
-| CT update fails on `processing` | Rethrown → non-2xx → Stripe retries; dedup prevents a duplicate `Pending` on redelivery | `processor/src/services/stripe-payment.service.ts:2117-2119` |
-| Order not yet created when `processing` / `requires_action` arrives | order lookup retried (500, 1500, 3000, 6000 ms); exhausted → warn, no `Pending` write; the settlement event can still write `Paid` through ownership signal 2 | `processor/src/services/stripe-payment.service.ts:131,2409-2449,2472-2483` |
-| Settled amount does not cover the order gross | `Paid` not written; warn | `processor/src/services/stripe-payment.service.ts:2346-2369` |
-| Pending → Success promotion fails | logged, non-blocking; `Authorization/Pending` remains next to `Charge/Success` | `processor/src/services/stripe-payment.service.ts:2222-2227` |
-| Async ACH debit failure (`insufficient_funds`/`no_account`) | arrives *after* commercetools Checkout has created the order, so `payment_failed`/`canceled` also drives `Order.paymentState → Failed` (ownership-gated) | `processor/src/services/stripe-payment.service.ts:2266-2371` |
+| Order not yet created when `processing` / `requires_action` arrives | order lookup retried (500, 1500, 3000, 6000 ms); exhausted → warn, no `Pending` write; the settlement event can still write `Paid` through ownership signal 2 | `processor/src/services/stripe-payment.service.ts:133,2442-2482,2505-2516` |
+| Settled amount does not cover the order gross | `Paid` not written; warn | `processor/src/services/stripe-payment.service.ts:2377-2402` |
+| Pending → Success promotion fails | logged, non-blocking; `Authorization/Pending` remains next to `Charge/Success` | `processor/src/services/stripe-payment.service.ts:2253-2258` |
+| Async ACH debit failure (`insufficient_funds`/`no_account`) | arrives *after* commercetools Checkout has created the order, so `payment_failed`/`canceled` also drives `Order.paymentState → Failed` (ownership-gated) | `processor/src/services/stripe-payment.service.ts:2297-2404` |
 | Synchronous ACH rejection at confirm (`charge_exceeds_source_limit`) | the PI never confirms, so **no order is created** (cart stays `Active`) and only the Payment carries `Authorization/Failure` | — |
 
 ## Notes
@@ -77,5 +76,5 @@ Crypto/stablecoin only appears in the Payment Element when it is enabled on the 
 
 - The connector does not create orders — commercetools Checkout creates the order. On `payment_intent.succeeded` the connector reflects `Order.paymentState → Paid` onto that order.
 - `requires_action` is the **bank-transfer** entry into this same flow: for a PaymentIntent carrying `next_action.display_bank_transfer_instructions` it writes `Authorization/Pending` for `pi.amount`, exactly as `processing` does for crypto. Card 3DS, Boleto and redirect methods emit the same event and are filtered out at the route — they never reach the converter. See `business-rules/webhook-handling.md` Rule 6. (Anchors: `processor/src/routes/stripe-payment.route.ts:283-334`; `processor/src/services/converters/stripeEventConverter.ts:303-327`.)
-- `payment_intent.partially_funded` (a bank transfer arriving in instalments) writes no transaction — `processor/src/services/stripe-payment.service.ts:84-98`.
-- Order-state rules: `business-rules/order-payment-state.md` Rule 2 "The connector owns the order state only for asynchronous rails", Rule 4 "The webhook always precedes order creation — the lag is variable and the wait is bounded", Rule 5 "`Paid` is authoritative; the transition is monotonic".
+- `payment_intent.partially_funded` (a bank transfer arriving in instalments) writes no transaction — `processor/src/services/stripe-payment.service.ts:86-100`.
+- Order-state rules: `business-rules/order-payment-state.md` Rule 2 "The connector owns the order state only for asynchronous rails", Rule 5 "`Paid` is authoritative; the transition is monotonic".

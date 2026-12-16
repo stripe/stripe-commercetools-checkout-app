@@ -159,7 +159,7 @@ export const shouldTransitionOrderPaymentState = (current: string | undefined, t
 };
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
-// THE COVERAGE INVARIANT — closes the cross-cart binding exploit.
+// THE COVERAGE INVARIANT — a settled payment counts only toward an order it covers.
 //
 // WHY IT EXISTS. A shopper can create a Stripe PaymentIntent + commercetools Payment on a cheap
 // cart, re-point that Payment at a more expensive cart via `/me/carts` before settlement, then pay
@@ -187,6 +187,47 @@ export const shouldTransitionOrderPaymentState = (current: string | undefined, t
 //         `Authorization/Pending` transaction read (ownership signal 2) untouched.
 //     Both then feed the SAME pure rule below, so the accept/reject decision is identical.
 // ─────────────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Does this payment carry the connector binding — is it a payment whose `Charge/Success` can be taken
+ * as proof that money settled?
+ *
+ * A `Charge/Success` is only as trustworthy as whoever wrote it, and the transaction itself does not
+ * say: its `state`, `interactionId`, `interfaceId` and custom fields are all reachable from a shopper
+ * token through the My Payments API (`MyPaymentAddTransactionAction` takes a full `TransactionDraft`).
+ * What the shopper cannot write is decided by commercetools itself:
+ *
+ *  1. `createdBy` — stamped by the server. A payment created through `/me` always records the shopper
+ *     (`customer`, or `anonymousId` for a guest token); a B2B associate token records `associate`. A
+ *     payment created by a backend API client records the client only. No `createdBy` = no provenance
+ *     = not trusted.
+ *  2. `Payment.interfaceId` — `MyPaymentDraft` has no `interfaceId` and `MyPaymentUpdateAction` has no
+ *     `setInterfaceId` (a draft that sends one is created with it null, verified live 2026-12-09). For
+ *     OUR interface it must also be a PaymentIntent (`pi_`), which is what the connector stamps through
+ *     `pspReference`. A sibling connector's reference is its own PSP's, so only presence is required.
+ *
+ * Deliberately NOT part of the binding: the transaction's `interactionId` (multi-capture rewrites it to
+ * the balance transaction `txn_…`, so comparing it with `interfaceId` would reject a legitimate charge)
+ * and `Payment.key` (already unreachable from `/me`, and its format differs between the session and
+ * the recurring path — it would add fragility, not protection).
+ *
+ * DUPLICATED BYTE-IDENTICAL in `order-subscriber/src/guard.ts`, for the same reason as
+ * `amountCoversOrderTotal` below: the two Connect apps cannot share code.
+ */
+export const paymentCarriesConnectorBinding = (
+  payment: {
+    createdBy?: { customer?: unknown; anonymousId?: string; associate?: unknown };
+    interfaceId?: string;
+    paymentMethodInfo?: { paymentInterface?: string };
+  },
+  ourPaymentInterface: string,
+): boolean => {
+  const createdBy = payment.createdBy;
+  if (!createdBy || createdBy.customer || createdBy.anonymousId || createdBy.associate) return false;
+  const interfaceId = payment.interfaceId ?? '';
+  if (!interfaceId) return false;
+  return payment.paymentMethodInfo?.paymentInterface !== ourPaymentInterface || interfaceId.startsWith('pi_');
+};
 
 /**
  * The pure coverage rule — a settled amount covers the order's TAX-INCLUSIVE gross only when it is in

@@ -1,7 +1,12 @@
 import { Order, Payment } from '@commercetools/platform-sdk';
 import { apiRoot } from './ct.client';
 import { PAYMENT_INTERFACE } from '../constants';
-import { resolveTargetPaymentState, shouldWritePending, TargetPaymentState } from '../guard';
+import {
+  paymentCarriesConnectorBinding,
+  resolveTargetPaymentState,
+  shouldWritePending,
+  TargetPaymentState,
+} from '../guard';
 import { log } from '../logger';
 
 export type OrderForWrite = {
@@ -82,20 +87,19 @@ export const resolveOrderForWrite = async (orderId: string): Promise<OrderForWri
   // a gift card via another connector) is fully paid even though our charge alone does not reach the
   // gross. See resolveTargetPaymentState / chargesCoverOrderTotal.
   const all = allExpandedPayments(order);
-  const targetPaymentState = resolveTargetPaymentState(ours, orderGrossTotal, all);
+  const targetPaymentState = resolveTargetPaymentState(ours, orderGrossTotal, all, PAYMENT_INTERFACE);
+
+  const unboundSettledPaymentIds = logUnboundSettlements(orderId, all, targetPaymentState);
   const transactionStates = ours.flatMap((p) => (p.transactions ?? []).map((t) => `${t.type}/${t.state}`));
 
   if (!targetPaymentState) {
     // Two distinct ways to land here, and a log that conflated them would hide the security-relevant
-    // one. A settled charge that does NOT cover the gross is undercoverage — the cross-cart binding
-    // exploit — and needs manual review; an authorization with no charge is ordinary manual capture,
+    // one. A settled charge that does NOT cover the gross is undercoverage — the payment does not pay for
+    // this order — and needs manual review; an authorization with no charge is ordinary manual capture,
     // where the merchant is the actor. They are logged at DIFFERENT LEVELS on purpose: undercoverage
     // is a security signal that must be alertable (WARN, matching the processor's async-rail half),
     // manual capture is routine (INFO).
-    const hasSettledCharge = ours.some((p) =>
-      (p.transactions ?? []).some((t) => t.type === 'Charge' && t.state === 'Success'),
-    );
-    if (hasSettledCharge) {
+    if (ours.some((p) => paymentCarriesConnectorBinding(p, PAYMENT_INTERFACE) && hasSettledCharge(p))) {
       log.warn('Order paymentState not written: settled charges do not cover the order gross total', {
         orderId,
         transactionStates,
@@ -103,11 +107,11 @@ export const resolveOrderForWrite = async (orderId: string): Promise<OrderForWri
         orderGrossCentAmount: orderGrossTotal.centAmount,
         orderCurrency: orderGrossTotal.currencyCode,
       });
-    } else {
+    } else if (unboundSettledPaymentIds.length === 0) {
       log.info('No payment state follows from these transactions — leaving it to the merchant process', {
         orderId,
         transactionStates,
-        reason: 'authorization without a charge — manual capture, owned by the merchant process',
+        reason: unwrittenReason(ours),
       });
     }
     return undefined;
@@ -119,6 +123,55 @@ export const resolveOrderForWrite = async (orderId: string): Promise<OrderForWri
     paymentState: order.paymentState,
     targetPaymentState,
   };
+};
+
+/**
+ * Why nothing was written when no settled charge is involved. Usually manual capture (an authorization
+ * the merchant has not captured); but an `Authorization/Pending` on a payment WITHOUT the connector
+ * binding is not ignored as "manual capture" — it was ignored because its provenance is not the
+ * connector's, and the log says so.
+ */
+const unwrittenReason = (ours: readonly Payment[]): string =>
+  ours.some(
+    (p) =>
+      !paymentCarriesConnectorBinding(p, PAYMENT_INTERFACE) &&
+      (p.transactions ?? []).some((t) => t.type === 'Authorization' && t.state === 'Pending'),
+  )
+    ? 'pending authorization on a payment without the connector binding (createdBy/interfaceId) — ignored, nothing written'
+    : 'authorization without a charge — manual capture, owned by the merchant process';
+
+const hasSettledCharge = (payment: Payment): boolean =>
+  (payment.transactions ?? []).some((t) => t.type === 'Charge' && t.state === 'Success');
+
+/**
+ * Logs every `Charge/Success` that `resolveTargetPaymentState` IGNORED because its payment does not carry
+ * the connector binding — a shopper-made payment claiming a settlement, or a sibling
+ * connector this deployment cannot attribute — and returns those payments' ids. Ids only, never amounts
+ * the shopper wrote as if they were money. WARN only when nothing is written and the order is left for
+ * manual review; INFO when a state was written anyway (`Paid` from bound charges, or `Pending` from a
+ * bound authorization) — nothing to act on, so it must not page.
+ */
+const logUnboundSettlements = (
+  orderId: string,
+  payments: readonly Payment[],
+  targetPaymentState: TargetPaymentState | undefined,
+): string[] => {
+  const unboundSettledPaymentIds = payments
+    .filter((p) => !paymentCarriesConnectorBinding(p, PAYMENT_INTERFACE) && hasSettledCharge(p))
+    .map((p) => p.id);
+  if (unboundSettledPaymentIds.length === 0) return unboundSettledPaymentIds;
+  const outcome = {
+    Paid: 'bound charges cover the order, Paid written',
+    Pending: 'a bound authorization is pending, Pending written',
+  } as const;
+  (targetPaymentState ? log.info : log.warn)('Charge/Success ignored: its payment does not carry the connector binding', {
+    orderId,
+    unboundSettledPaymentIds,
+    reason: `settlement without server-set provenance (createdBy/interfaceId); ${
+      targetPaymentState ? outcome[targetPaymentState] : 'nothing written, needs manual review'
+    }`,
+  });
+  return unboundSettledPaymentIds;
 };
 
 /**
@@ -142,10 +195,10 @@ const ourPayments = (order: Order): Payment[] =>
  * EVERY expanded payment on the order, ours and siblings' alike — the set coverage is summed over.
  *
  * Unlike `ourPayments` this does NOT filter by interface: a split-tendered order's other leg (e.g. a
- * gift card charged through another connector) must count toward coverage. Summing every connector's
- * `Charge/Success` is safe because a shopper cannot forge one — the public `/me` API's
- * `MyTransactionDraft` has no `state` field, so only a `manage_payments` connector writes `Success`
- * (see `guard.ts` `chargesCoverOrderTotal`). Unexpanded refs (no `obj`) are dropped, same as above.
+ * gift card charged through another connector) must count toward coverage. It does not filter by
+ * provenance either — `resolveTargetPaymentState` does, keeping only payments that carry the connector
+ * binding (`paymentCarriesConnectorBinding`), because a shopper CAN send a
+ * `Charge/Success` through the My Payments API. Unexpanded refs (no `obj`) are dropped, same as above.
  */
 const allExpandedPayments = (order: Order): Payment[] =>
   (order.paymentInfo?.payments ?? []).map((ref) => ref.obj).filter((p): p is Payment => !!p);
@@ -161,7 +214,7 @@ const paymentInterfacesOf = (order: Order): string[] =>
  * commercetools needs the current `version` on every update and does not retry optimistic locking for
  * us. On a 409 the order must be **re-resolved**, not replayed: whoever won the race may have set a
  * real state, and `resolveOrderForWrite` re-applies the guard against that. Replaying the original
- * body with a fresh version is how the guard gets quietly bypassed.
+ * body with a fresh version would skip the guard.
  *
  * The retry re-resolves the TARGET too, not just the version. Between the two attempts the payment
  * may have moved on — a bank transfer funding turns `Pending` into `Paid` — so reusing the original

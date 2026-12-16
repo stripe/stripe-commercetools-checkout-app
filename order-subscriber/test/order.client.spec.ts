@@ -21,7 +21,20 @@ const money = (centAmount: number, currencyCode: string) => ({
 });
 
 type Tx = { type: string; state: string; amount?: { centAmount: number; currencyCode: string } };
-type PaymentSpec = { paymentInterface?: string; transactions?: Tx[] };
+type PaymentSpec = {
+  paymentInterface?: string;
+  transactions?: Tx[];
+  createdBy?: Record<string, unknown>;
+  interfaceId?: string | null;
+};
+
+/**
+ * What commercetools returns for a payment the connector created (legitimate payment `41e50205…`, read
+ * 2026-12-09): `createdBy` names the connector's API client only, `interfaceId` is the PaymentIntent.
+ * Every fixture defaults to it; the binding cases override it with the shape `/me` produces.
+ */
+const CONNECTOR_CREATED_BY = { clientId: 'connector-api-client', isPlatformClient: false };
+const CONNECTOR_INTERFACE_ID = 'pi_3UkqOLENP8emI1BN16hshMrD';
 
 /**
  * Builds the expanded order shape `resolveOrderForWrite` reads: `paymentInfo.payments[*].obj` carries
@@ -46,6 +59,8 @@ const anOrder = (opts: {
       obj: {
         id: `pay-${i}`,
         paymentMethodInfo: { paymentInterface: p.paymentInterface ?? PAYMENT_INTERFACE },
+        createdBy: p.createdBy ?? CONNECTOR_CREATED_BY,
+        ...(p.interfaceId === null ? {} : { interfaceId: p.interfaceId ?? CONNECTOR_INTERFACE_ID }),
         transactions: p.transactions ?? [],
       },
     })),
@@ -77,7 +92,7 @@ describe('resolveOrderForWrite — gross-total wiring and the coverage decision'
     (apiRoot.orders as jest.Mock).mockReset();
   });
 
-  // ***** RELEASE GATE — the cross-cart binding exploit, at the wiring level *****
+  // ***** RELEASE GATE — an undercovering settled charge, at the wiring level *****
   // A settled charge that does NOT cover the order's gross must NOT produce a `Paid` target. The
   // function returns undefined (manual review) rather than Paid or Pending.
   test('RELEASE GATE: a settled charge that undercovers the gross returns undefined, never Paid', async () => {
@@ -165,7 +180,7 @@ describe('resolveOrderForWrite — gross-total wiring and the coverage decision'
 
   // ***** RELEASE GATE — the gross is TAX-INCLUSIVE *****
   // When `taxedPrice` is present, the gross MUST be `taxedPrice.totalGross`, not the pre-tax
-  // `totalPrice`. A charge covering only the net leaves a tax-sized hole the exploit would slip through.
+  // `totalPrice`. A charge covering only the net must not count as covering the order.
   test('RELEASE GATE: uses taxedPrice.totalGross over totalPrice when taxedPrice is present', async () => {
     arrangeOrderGet(
       anOrder({
@@ -246,5 +261,172 @@ describe('resolveOrderForWrite — gross-total wiring and the coverage decision'
       'Order is not paid through this connector — skipping',
       expect.objectContaining({ orderId: 'order-1' }),
     );
+  });
+
+  // ───── provenance binding, at the wiring level ─────
+
+  /** The `createdBy` commercetools stamps on a payment made with a shopper token (payment `560b86e4…`). */
+  const ME_CREATED_BY = {
+    clientId: 'storefront-client',
+    isPlatformClient: false,
+    customer: { typeId: 'customer', id: 'bd557134-f4df-4bed-9ebf-473087376072' },
+  };
+
+  // ***** RELEASE GATE — a covering Charge/Success sent through /me does not count *****
+  // `/me/payments` (no key, no interfaceId) + `MyPaymentAddTransactionAction { Charge, state: Success }`
+  // covering the gross, attached to the shopper's own cart, then `/me/orders`. Must never resolve Paid,
+  // and the ignored settlement is logged at WARN as its own security signal.
+  test('RELEASE GATE: a covering Charge/Success forged through /me does not resolve Paid and is flagged', async () => {
+    arrangeOrderGet(
+      anOrder({
+        totalPrice: money(699, 'USD'),
+        payments: [{ createdBy: ME_CREATED_BY, interfaceId: null, transactions: [chargeSuccess(699)] }],
+      }),
+    );
+
+    const result = await resolveOrderForWrite('order-1');
+
+    expect(result).toBeUndefined();
+    expect(log.warn).toHaveBeenCalledWith(
+      'Charge/Success ignored: its payment does not carry the connector binding',
+      expect.objectContaining({ orderId: 'order-1', unboundSettledPaymentIds: ['pay-0'] }),
+    );
+    // Not misreported as undercoverage of a real charge, nor as routine manual capture.
+    expect(log.warn).not.toHaveBeenCalledWith(
+      'Order paymentState not written: settled charges do not cover the order gross total',
+      expect.anything(),
+    );
+    expect(log.info).not.toHaveBeenCalledWith(
+      'No payment state follows from these transactions — leaving it to the merchant process',
+      expect.anything(),
+    );
+  });
+
+  // ***** RELEASE GATE — the sibling sink *****
+  // A real small charge of ours, plus a shopper-made payment of another interface claiming the rest.
+  test('RELEASE GATE: a /me sibling payment does not complete a split tender', async () => {
+    arrangeOrderGet(
+      anOrder({
+        totalPrice: money(42000, 'USD'),
+        payments: [
+          { transactions: [chargeSuccess(10000)] },
+          {
+            paymentInterface: 'other-connector',
+            createdBy: ME_CREATED_BY,
+            interfaceId: null,
+            transactions: [chargeSuccess(32000)],
+          },
+        ],
+      }),
+    );
+
+    const result = await resolveOrderForWrite('order-1');
+
+    expect(result).toBeUndefined();
+    expect(log.warn).toHaveBeenCalledWith(
+      'Charge/Success ignored: its payment does not carry the connector binding',
+      expect.objectContaining({ unboundSettledPaymentIds: ['pay-1'] }),
+    );
+    expect(log.warn).toHaveBeenCalledWith(
+      'Order paymentState not written: settled charges do not cover the order gross total',
+      expect.anything(),
+    );
+  });
+
+  // A covered order with an unbound sibling on the side: Paid is written, and the ignored sibling is
+  // logged at INFO, not WARN — nothing needs a human.
+  test('an unbound sibling beside a covering bound charge: Paid, logged at info not warn', async () => {
+    arrangeOrderGet(
+      anOrder({
+        totalPrice: money(50000, 'USD'),
+        payments: [
+          { transactions: [chargeSuccess(50000)] },
+          { paymentInterface: 'other-connector', interfaceId: null, transactions: [chargeSuccess(100)] },
+        ],
+      }),
+    );
+
+    const result = await resolveOrderForWrite('order-1');
+
+    expect(result?.targetPaymentState).toBe('Paid');
+    expect(log.warn).not.toHaveBeenCalled();
+    expect(log.info).toHaveBeenCalledWith(
+      'Charge/Success ignored: its payment does not carry the connector binding',
+      expect.objectContaining({ unboundSettledPaymentIds: ['pay-1'] }),
+    );
+  });
+
+  // With a Pending written from a BOUND authorization, the ignored settlement is INFO and never says
+  // "manual review": a state was written, nothing is waiting on a human.
+  test('an unbound charge beside a bound pending authorization: Pending, logged at info without manual review', async () => {
+    arrangeOrderGet(
+      anOrder({
+        payments: [
+          { createdBy: ME_CREATED_BY, interfaceId: null, transactions: [chargeSuccess(50000)] },
+          { transactions: [{ type: 'Authorization', state: 'Pending' }] },
+        ],
+      }),
+    );
+
+    const result = await resolveOrderForWrite('order-1');
+
+    expect(result?.targetPaymentState).toBe('Pending');
+    expect(log.warn).not.toHaveBeenCalled();
+    expect(log.info).toHaveBeenCalledWith(
+      'Charge/Success ignored: its payment does not carry the connector binding',
+      expect.objectContaining({ reason: expect.not.stringContaining('manual review') }),
+    );
+  });
+
+  // Both a forged settlement and a forged pending authorization on /me payments: nothing is derived from
+  // unbound payments, so nothing is written and the ignored settlement is a WARN for manual review.
+  test('a forged Charge/Success and a forged Authorization/Pending, both unbound: nothing written, warn', async () => {
+    arrangeOrderGet(
+      anOrder({
+        payments: [
+          {
+            createdBy: ME_CREATED_BY,
+            interfaceId: null,
+            transactions: [chargeSuccess(50000), { type: 'Authorization', state: 'Pending' }],
+          },
+        ],
+      }),
+    );
+
+    const result = await resolveOrderForWrite('order-1');
+
+    expect(result).toBeUndefined();
+    expect(log.warn).toHaveBeenCalledWith(
+      'Charge/Success ignored: its payment does not carry the connector binding',
+      expect.objectContaining({ reason: expect.stringContaining('needs manual review') }),
+    );
+  });
+
+  // An Authorization/Pending only on a payment without the binding: nothing is written, and the log
+  // says why — not "manual capture", which would describe the merchant's rail.
+  test('an unbound pending authorization alone: nothing written, logged as unbound, not as manual capture', async () => {
+    arrangeOrderGet(
+      anOrder({
+        payments: [{ createdBy: ME_CREATED_BY, interfaceId: null, transactions: [{ type: 'Authorization', state: 'Pending' }] }],
+      }),
+    );
+
+    const result = await resolveOrderForWrite('order-1');
+
+    expect(result).toBeUndefined();
+    expect(log.info).toHaveBeenCalledWith(
+      'No payment state follows from these transactions — leaving it to the merchant process',
+      expect.objectContaining({ reason: expect.stringContaining('without the connector binding') }),
+    );
+  });
+
+  // ***** MIRROR ***** — a legitimate card payment raises no binding warning at all.
+  test('MIRROR: a bound card payment resolves Paid and logs no binding warning', async () => {
+    arrangeOrderGet(anOrder({ totalPrice: money(50000, 'USD'), payments: [{ transactions: [chargeSuccess(50000)] }] }));
+
+    const result = await resolveOrderForWrite('order-1');
+
+    expect(result?.targetPaymentState).toBe('Paid');
+    expect(log.warn).not.toHaveBeenCalled();
   });
 });

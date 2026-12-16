@@ -1,37 +1,35 @@
 # Workflow: Webhook Processing
 
-**Trigger:** Stripe sends one of the 12 events post-deploy subscribes to `POST /stripe/webhooks` (`processor/src/connectors/actions.ts:65-86`).
+**Trigger:** Stripe sends one of the 12 events post-deploy subscribes to `POST /stripe/webhooks` (`processor/src/connectors/actions.ts:66-87`).
 **Modules involved:** processor (the order-subscriber reads its output — see `reflect-payment-state-on-order-created.md`).
 **Actors:** Stripe (sender), Processor, CT API.
 **Outcome:** CT Payment updated with the transaction state reflecting Stripe's event, and `Order.paymentState` updated where the event maps to a state and the connector owns it.
 
 ## Happy Path
 
-1. Pre-handler `StripeHeaderAuthHook.authenticate` checks that the `stripe-signature` header is present — `processor/src/libs/fastify/hooks/stripe-header-auth.hook.ts:5-12`; `processor/src/routes/stripe-payment.route.ts:214`
-2. The raw body is verified with `stripeApi().webhooks.constructEvent(rawBody, signature, STRIPE_WEBHOOK_SIGNING_SECRET)` — `processor/src/routes/stripe-payment.route.ts:215,222-227`
-3. Dispatch by event type (table in Notes) — `processor/src/routes/stripe-payment.route.ts:260-386`
-4. **Order-payment-state axis first.** For `payment_intent.succeeded` / `charge.succeeded` / `payment_intent.processing` / `payment_intent.canceled` / `payment_intent.payment_failed` / `payment_intent.requires_action` / `payment_intent.partially_funded`, the route calls `reflectOrderPaymentStateBestEffort(event)` **before** the transaction axis — `processor/src/routes/stripe-payment.route.ts:271,280,325`. Events absent from `ORDER_PAYMENT_STATE_BY_EVENT` (`charge.succeeded`, `partially_funded`) no-op there — `processor/src/utils.ts:117-123`; `processor/src/services/stripe-payment.service.ts:2266-2387`
-5. `processStripeEvent`: resolve the payment-method type (one Stripe read, never throws), convert, skip a foreign PI (no `ct_payment_id`), dedup the async-pending events, send `partially_funded` to `updatePayment` with no transaction, apply the multicapture adjustment, `updatePayment` once per transaction — `processor/src/services/stripe-payment.service.ts:1974-2084`
-6. `payment_intent.succeeded`: promote a lingering `Authorization/Pending` to `Success` (best-effort) — `processor/src/services/stripe-payment.service.ts:2085-2087,2198-2228`; then `storePaymentMethod` for `payment_intent.succeeded` and `charge.succeeded` — `processor/src/routes/stripe-payment.route.ts:274`
-7. `payment_intent.requires_action` / `partially_funded` reach `processStripeEvent` only for a bank transfer (`isBankTransferNextAction`); otherwise log-only — `processor/src/routes/stripe-payment.route.ts:327-333`; `processor/src/utils.ts:84-87`
-8. `refund.updated` / `refund.failed` act only on status `failed` / `canceled` → `processStripeEventRefundFailed` — `processor/src/routes/stripe-payment.route.ts:338-365`; `processor/src/services/stripe-payment.service.ts:2682-2739`
-9. `charge.refunded` → `processStripeEventRefunded` (multi-ops) or `processStripeEvent`; `charge.updated` → `processStripeEventMultipleCaptured` (multi-ops only) — `processor/src/routes/stripe-payment.route.ts:366-382`
-10. The whole event is processed synchronously (`await`-ed); only then 200. The handler does not ack early — `processor/src/routes/stripe-payment.route.ts:388`
+1. Pre-handler `StripeHeaderAuthHook.authenticate` checks that the `stripe-signature` header is present — `processor/src/libs/fastify/hooks/stripe-header-auth.hook.ts:5-12`; `processor/src/routes/stripe-payment.route.ts`
+2. The raw body is verified with `stripeApi().webhooks.constructEvent(rawBody, signature, STRIPE_WEBHOOK_SIGNING_SECRET)` — `processor/src/routes/stripe-payment.route.ts`
+3. Dispatch by event type (table in Notes) — `processor/src/routes/stripe-payment.route.ts`
+4. **Order-payment-state axis first.** For `payment_intent.succeeded` / `charge.succeeded` / `payment_intent.processing` / `payment_intent.canceled` / `payment_intent.payment_failed` / `payment_intent.requires_action` / `payment_intent.partially_funded`, the route calls `reflectOrderPaymentStateBestEffort(event)` **before** the transaction axis — `processor/src/routes/stripe-payment.route.ts`. Events absent from `ORDER_PAYMENT_STATE_BY_EVENT` (`charge.succeeded`, `partially_funded`) no-op there — `processor/src/utils.ts:117-123`; `processor/src/services/stripe-payment.service.ts:2297-2420`
+5. `processStripeEvent`: resolve the payment-method type (one Stripe read, never throws), convert, skip a foreign PI (no `ct_payment_id`), dedup the async-pending events, send `partially_funded` to `updatePayment` with no transaction, apply the multicapture adjustment, `updatePayment` once per transaction — `processor/src/services/stripe-payment.service.ts:2005-2115`
+6. `payment_intent.succeeded`: promote a lingering `Authorization/Pending` to `Success` (best-effort) — `processor/src/services/stripe-payment.service.ts:2116-2118,2229-2259`; then `storePaymentMethod` for `payment_intent.succeeded` and `charge.succeeded` — `processor/src/routes/stripe-payment.route.ts`
+7. `payment_intent.requires_action` / `partially_funded` reach `processStripeEvent` only for a bank transfer (`isBankTransferNextAction`); otherwise log-only — `processor/src/routes/stripe-payment.route.ts`; `processor/src/utils.ts:84-87`
+8. `refund.updated` / `refund.failed` act only on status `failed` / `canceled` → `processStripeEventRefundFailed` — `processor/src/routes/stripe-payment.route.ts`; `processor/src/services/stripe-payment.service.ts:2733-2790`
+9. `charge.refunded` → `processStripeEventRefunded` (multi-ops) or `processStripeEvent`; `charge.updated` → `processStripeEventMultipleCaptured` (multi-ops only) — `processor/src/routes/stripe-payment.route.ts`
+10. The whole event is processed synchronously (`await`-ed); only then 200. The handler does not ack early — `processor/src/routes/stripe-payment.route.ts`
 
 ## Error Paths
 
 | Condition | Behavior | File |
 | --- | --- | --- |
 | `stripe-signature` header absent | pre-handler rejects (`ErrorAuthErrorResponse`) | `processor/src/libs/fastify/hooks/stripe-header-auth.hook.ts:8-11` |
-| Signature verification fails (wrong secret, tampered payload, clock skew, mangled raw body) | 400 `Webhook Error: <message>`; only `errorType`/`errorMessage` logged, never the payload; Stripe retries | `processor/src/routes/stripe-payment.route.ts:228-258` |
-| `ct_payment_id` missing from PI metadata (`processStripeEvent`) | **warn** and return → 200; it belongs to another integration (`business-rules/webhook-handling.md` Rule 8) | `processor/src/services/stripe-payment.service.ts:2026-2032` |
-| `ct_payment_id` missing on the order axis | warn, no order write | `processor/src/services/stripe-payment.service.ts:2284-2290` |
-| CT write fails on `processing` / `requires_action` (`ASYNC_PENDING_EVENTS`) | scalar-only log, then **re-thrown** → non-2xx → Stripe retries; dedup prevents a duplicate Pending on redelivery | `processor/src/services/stripe-payment.service.ts:84-87,2117-2119` |
-| Failed-refund write fails | re-thrown → Stripe retries | `processor/src/services/stripe-payment.service.ts:2720-2738` |
-| No refund found for the charge (multi-ops) | warn, nothing written | `processor/src/services/stripe-payment.service.ts:2754-2758` |
-| Failed refund without `ct_payment_id` (Dashboard refund) | warn and skip | `processor/src/services/stripe-payment.service.ts:2687-2697` |
-| Order reflection failure (lookup, ownership read, coverage fetch, write) | does not fail the webhook — by contract | `processor/src/services/stripe-payment.service.ts:2372-2386` |
-| Unsupported event type | logged, 200 | `processor/src/routes/stripe-payment.route.ts:383-385` |
+| Signature verification fails (wrong secret, tampered payload, clock skew, mangled raw body) | 400 `Webhook Error: signature verification failed`; only `errorType`, a fixed `reason` code and the request id logged, never the payload or the message; Stripe retries | `processor/src/routes/stripe-payment.route.ts` |
+| `ct_payment_id` missing from PI metadata (`processStripeEvent`) | **warn** and return → 200; it belongs to another integration (`business-rules/webhook-handling.md` Rule 8) | `processor/src/services/stripe-payment.service.ts:2057-2063` |
+| `ct_payment_id` missing on the order axis | warn, no order write | `processor/src/services/stripe-payment.service.ts:2315-2321` |
+| No refund found for the charge (multi-ops) | warn, nothing written | `processor/src/services/stripe-payment.service.ts:2805-2809` |
+| Failed refund without `ct_payment_id` (Dashboard refund) | warn and skip | `processor/src/services/stripe-payment.service.ts:2738-2748` |
+| Order reflection failure (lookup, ownership read, coverage fetch, write) | does not fail the webhook — by contract | `processor/src/services/stripe-payment.service.ts:2405-2419` |
+| Unsupported event type | logged, 200 | `processor/src/routes/stripe-payment.route.ts` |
 
 ## Notes
 
@@ -73,7 +71,6 @@ Stripe                    Processor                               CT
   |                           |--- payment_intent.processing -----> |
   |                           |    → processStripeEvent()          |
   |                           |    → updatePayment(AUTHORIZATION:PENDING, deduped)
-  |                           |    → (write failure rethrows; Stripe retries)
   |                           |                                    |
   |                           |--- payment_intent.requires_action  |
   |                           |    gated by isBankTransferNextAction():
@@ -116,7 +113,7 @@ Stripe                    Processor                               CT
 | `payment_intent.succeeded` | `processStripeEvent()` | `storePaymentMethod()` | Converter emits `CHARGE: SUCCESS` (amount `amount_received`); then promotes a lingering `Authorization/Pending` |
 | `charge.succeeded` | `processStripeEvent()` | `storePaymentMethod()` | Converter emits `AUTHORIZATION: SUCCESS` |
 | `payment_intent.canceled` | `processStripeEvent()` | — | `AUTHORIZATION: FAILURE + CANCEL_AUTHORIZATION: SUCCESS` |
-| `payment_intent.processing` | `processStripeEvent()` | — | `AUTHORIZATION: PENDING` (async settlement); deduped; resolved to SUCCESS on `payment_intent.succeeded`; write failure rethrows (Stripe retries). See `process-async-settlement.md` |
+| `payment_intent.processing` | `processStripeEvent()` | — | `AUTHORIZATION: PENDING` (async settlement); deduped; resolved to SUCCESS on `payment_intent.succeeded`. See `process-async-settlement.md` |
 | `payment_intent.requires_action` | `processStripeEvent()` **only for bank transfers** | — | Gated by `isBankTransferNextAction()`. Bank transfer → `AUTHORIZATION: PENDING` for `pi.amount` (never `amount_received`, which is 0 until the wire lands). Card 3DS, Boleto, ACH microdeposits (`verify_with_microdeposits`) and redirect methods emit the same event and stay **log-only** on the transaction axis — they never reach the service (the order axis still runs; see `business-rules/order-payment-state.md` Rule 3). See `business-rules/webhook-handling.md` Rule 6 |
 | `payment_intent.partially_funded` | `processStripeEvent()` (same gate) | — | No CT transaction. `ZERO_TRANSACTION_PERSIST_EVENTS` still sends it to `updatePayment` |
 | `payment_intent.payment_failed` | `processStripeEvent()` | — | `AUTHORIZATION: FAILURE` |
@@ -125,9 +122,9 @@ Stripe                    Processor                               CT
 | `refund.updated` / `refund.failed` | `processStripeEventRefundFailed()` | — | Acts **only** on `status` `failed` or `canceled` → `REFUND: FAILURE` at the refund's own amount. Does not use the converter; correlates via `refund.metadata.ct_payment_id`. See `business-rules/refunds-reversals.md` Rule 6 |
 | `charge.updated` | `processStripeEventMultipleCaptured()` (multi-ops only) | — | Skipped entirely when multi-ops disabled |
 
-Anchors: converter `processor/src/services/converters/stripeEventConverter.ts:263-386`; cash-balance log `processor/src/routes/stripe-payment.route.ts:182-208,335-337`.
+Anchors: converter `processor/src/services/converters/stripeEventConverter.ts:263-386`; cash-balance log `processor/src/routes/stripe-payment.route.ts:182-208`.
 
-> **Order-payment-state axis runs first.** The route calls `reflectOrderPaymentStateBestEffort(event)` **before** `processStripeEvent()` (`stripe-payment.route.ts:271, 277, 322`). This best-effort order-state reflection is load-bearing and independent of the transaction axis — ownership signal 2 reads the `Authorization/Pending` that `processStripeEvent` would flip to `Success` — see `business-rules/order-payment-state.md` Rule 3 and `processor/src/services/stripe-payment.service.ts:2451-2483`. For `Paid` it also requires the settled amount (`amount_received` plus the order's other payments' `Charge/Success`) to cover the order's gross total (`:2346-2369`).
+> **Order-payment-state axis runs first.** The route calls `reflectOrderPaymentStateBestEffort(event)` **before** `processStripeEvent()` (`stripe-payment.route.ts`). This best-effort order-state reflection is load-bearing and independent of the transaction axis — ownership signal 2 reads the `Authorization/Pending` that `processStripeEvent` would flip to `Success` — see `business-rules/order-payment-state.md` Rule 8 and `processor/src/services/stripe-payment.service.ts:2484-2516`. For `Paid` it also requires the settled amount (`amount_received` plus the `Charge/Success` of the order's other payments that carry the connector binding) to cover the order's gross total (`:2377-2402`).
 
 > **Before any of the above runs:** an event whose PaymentIntent carries no `ct_payment_id` is skipped with a warning and a 200 — it belongs to another integration.
 
@@ -141,25 +138,24 @@ Anchors: converter `processor/src/services/converters/stripeEventConverter.ts:26
   - Extracts PSP reference (charge's PI id, else charge id; or PI id)
   - Extracts amount from the appropriate field per event type
   - Takes the payment method type from the caller for `payment_intent.*` (resolved with one Stripe read), from `payment_method_details.type` for charges
-  - Builds a redacted `pspInteraction`: `next_action` reduced to an allowlist and `client_secret` nulled on every PaymentIntent payload (`business-rules/webhook-handling.md` Rule 9) — `:86-261`
 
 ### CT Payment update
-- `ctPaymentService.updatePayment()` applies the transactions, one call per transaction — `processor/src/services/stripe-payment.service.ts:2070-2083`
-- On a `409 ConcurrentModification` the SDK retries by itself: each attempt re-reads the Payment and rebuilds the actions against the fresh version, up to 3 attempts with exponential backoff; only the third failure throws (installed SDK 1.5.0, `node_modules/@commercetools/connect-payments-sdk/dist/commercetools/services/ct-payment.service.js:27-60`). See `business-rules/payment-lifecycle.md` Rule 4. What happens after that throw depends on the event (Error Paths).
+- `ctPaymentService.updatePayment()` applies the transactions, one call per transaction — `processor/src/services/stripe-payment.service.ts:2101-2114`
+- On a `409 ConcurrentModification` the SDK retries by itself: each attempt re-reads the Payment and rebuilds the actions against the fresh version, up to 3 attempts with exponential backoff; only the third failure throws (installed SDK 1.5.0, `node_modules/@commercetools/connect-payments-sdk/dist/commercetools/services/ct-payment.service.js:27-60`). See `business-rules/payment-lifecycle.md` Rule 4.
 
 ### Payment method storage (for `payment_intent.succeeded` and `charge.succeeded` only)
 
-The dispatcher in `processor/src/routes/stripe-payment.route.ts` calls `storePaymentMethod(event)` after `processStripeEvent(event)` for both events — `processor/src/services/stripe-payment.service.ts:2606-2660`.
+The dispatcher in `processor/src/routes/stripe-payment.route.ts` calls `storePaymentMethod(event)` after `processStripeEvent(event)` for both events — `processor/src/services/stripe-payment.service.ts:2657-2711`.
 
-- `extractPaymentMethodDataFromEvent()` extracts the Stripe payment method ID, CT customer ID (`ct_customer_id`) and CT payment ID from event metadata; without a payment method or a `ct_customer_id` (guest) storage is skipped — `:3684-3714`
-- The payment method is retrieved from Stripe (`paymentMethods.retrieve`); if it is not attached to a Stripe customer, storage is skipped — `:2619-2626`
-- `savePaymentMethodIfNew()` calls `ctPaymentMethodService.getByTokenValue({ customerId, paymentInterface, tokenValue })` and skips the save if the token already exists; otherwise `ctPaymentMethodService.save({ customerId, paymentInterface, token, method })` — `:3726-3769`
-- `updatePaymentWithToken()` writes `paymentMethodInfo.token.value` on the CT payment — only when `ctPaymentId` is present — `:2630-2635,3780-3795`
-- `ctRecurringPaymentJobService.createRecurringPaymentJobIfApplicable()` is called only when `ctPaymentId` is present in the event metadata; when `ctPaymentId` is absent the recurring job step is skipped — `:2637-2654`
+- `extractPaymentMethodDataFromEvent()` extracts the Stripe payment method ID, CT customer ID (`ct_customer_id`) and CT payment ID from event metadata; without a payment method or a `ct_customer_id` (guest) storage is skipped — `:3735-3765`
+- The payment method is retrieved from Stripe (`paymentMethods.retrieve`); if it is not attached to a Stripe customer, storage is skipped — `:2670-2677`
+- `savePaymentMethodIfNew()` calls `ctPaymentMethodService.getByTokenValue({ customerId, paymentInterface, tokenValue })` and skips the save if the token already exists; otherwise `ctPaymentMethodService.save({ customerId, paymentInterface, token, method })` — `:3777-3820`
+- `updatePaymentWithToken()` writes `paymentMethodInfo.token.value` on the CT payment — only when `ctPaymentId` is present — `:2681-2686,3831-3846`
+- `ctRecurringPaymentJobService.createRecurringPaymentJobIfApplicable()` is called only when `ctPaymentId` is present in the event metadata; when `ctPaymentId` is absent the recurring job step is skipped — `:2688-2705`
 
 ### Multi-capture webhook detail
 
-When `charge.updated` arrives and `STRIPE_ENABLE_MULTI_OPERATIONS=true`, `processStripeEventMultipleCaptured()` — `processor/src/services/stripe-payment.service.ts:2798-2850`:
+When `charge.updated` arrives and `STRIPE_ENABLE_MULTI_OPERATIONS=true`, `processStripeEventMultipleCaptured()` — `processor/src/services/stripe-payment.service.ts:2849-2901`:
 
 1. Reads `event.data.previous_attributes.amount_captured` and `charge.amount_captured`.
 2. Skips processing if `charge.captured === true` or if the captured amount did not increase since `previous_attributes`.
@@ -167,15 +163,15 @@ When `charge.updated` arrives and `STRIPE_ENABLE_MULTI_OPERATIONS=true`, `proces
 4. Sets `interactionId` and `pspReference` to `charge.balance_transaction`.
 5. Calls `ctPaymentService.updatePayment` to record a `CHARGE: SUCCESS` transaction with the delta as the amount.
 
-There is also a parallel path in `processStripeEvent()` (`payment_intent.*` events only) that calls `balanceTransactions.list({ source: latest_charge, limit: 10 })` when all three guards pass: `capture_method === 'manual'`, `payment_method_options.card.request_multicapture === 'if_available'`, and `latest_charge` is a non-empty string. If the result contains more than one balance transaction, `interactionId` and `amount` are overridden from `balanceTransactions.data[0]` — `:2164-2190`.
+There is also a parallel path in `processStripeEvent()` (`payment_intent.*` events only) that calls `balanceTransactions.list({ source: latest_charge, limit: 10 })` when all three guards pass: `capture_method === 'manual'`, `payment_method_options.card.request_multicapture === 'if_available'`, and `latest_charge` is a non-empty string. If the result contains more than one balance transaction, `interactionId` and `amount` are overridden from `balanceTransactions.data[0]` — `:2195-2221`.
 
 ### Idempotency behavior
 
 - Webhook events can be delivered more than once (Stripe at-least-once guarantee)
 - Payment method storage is idempotent: checks existing token before save
-- A redelivered webhook does not add a second CT transaction: the SDK's `updatePayment` matches a new transaction to an existing one of the same type and `interactionId` and changes only its state, or writes nothing (`ct-payment.service.js:240-289`, installed SDK 1.5.0), and every webhook write carries an `interactionId` (`processor/src/services/converters/stripeEventConverter.ts:263-386`; `processor/src/services/stripe-payment.service.ts:2214,2710,2762,2816`). On top of that, `processing` / `requires_action` are skipped when the payment already has `Authorization/Pending` or `Charge/Success` (`processor/src/services/stripe-payment.service.ts:2040-2045,2134-2157`)
+- A redelivered webhook does not add a second CT transaction: the SDK's `updatePayment` matches a new transaction to an existing one of the same type and `interactionId` and changes only its state, or writes nothing (`ct-payment.service.js:240-289`, installed SDK 1.5.0), and every webhook write carries an `interactionId` (`processor/src/services/converters/stripeEventConverter.ts:263-386`; `processor/src/services/stripe-payment.service.ts:2245,2761,2813,2867`). On top of that, `processing` / `requires_action` are skipped when the payment already has `Authorization/Pending` or `Charge/Success` (`processor/src/services/stripe-payment.service.ts:2071-2076,2165-2188`)
 - Stripe deduplicates events at the source and retries on non-200 responses
 
 ### Other notes
 
-- Event → transaction table: also `feature-scope.md` ("Webhook Events"). Rules: `business-rules/webhook-handling.md` (Rules 1–10 — e.g. Rule 6 "Async-settlement events are deduped and never swallowed; `requires_action` is narrowed at the route", Rule 10 "`payment_intent.succeeded` promotes a lingering pending authorization, best-effort"), `business-rules/order-payment-state.md`.
+- Event → transaction table: also `feature-scope.md`. Rules: `business-rules/webhook-handling.md` (e.g. Rule 6, Rule 10), `business-rules/order-payment-state.md`.

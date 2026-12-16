@@ -2,6 +2,8 @@ import * as dotenv from 'dotenv';
 dotenv.config();
 
 import { setupFastify } from './server/server';
+import { log } from './libs/logger';
+import { errorLogFields, errorStack } from './libs/logger/error-log-fields';
 
 (async () => {
   const HOST = '0.0.0.0';
@@ -14,7 +16,7 @@ import { setupFastify } from './server/server';
       host: HOST,
     });
   } catch (err) {
-    console.error(err);
+    log.error('Processor failed to start', { ...errorLogFields(err), errorStack: errorStack(err) });
     process.exit(1);
   }
 })();

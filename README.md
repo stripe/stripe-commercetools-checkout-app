@@ -19,7 +19,7 @@ This repository provides a commercetools [connect](https://docs.commercetools.co
 - **Stripe Express Checkout**: Support for the [Stripe Express Checkout Element](https://docs.stripe.com/payments/express-checkout-element), aligned with **commercetools Checkout Express integration** (callbacks, checkout session via `onPayButtonClick` on each wallet open, cart updates). Includes processor endpoints [`GET /express-payment-data`](./processor/README.md#get-express-payment-data) and [`POST /express-config`](./processor/README.md#express-config-no-session), shipping-related enabler callbacks, and PaymentIntent creation **without** shipping when the frontend sends `x-express-checkout`. More detail in [Express Checkout](./enabler/README.md#express-checkout) and the [processor APIs](./processor/README.md#get-express-payment-data).
 - **Stablecoin / Crypto Payments (async settlement)**: Support for Stripe crypto/stablecoin (e.g. USDC) through the [Payment Element](https://stripe.com/docs/payments/payment-element). These methods confirm asynchronously into a `processing` state; the connector models an `Authorization: Pending` transaction and finalizes it on `payment_intent.succeeded`. More information in [Crypto / Stablecoin Payments](./processor/README.md#crypto--stablecoin-payments-async-settlement).
 - **`Order.paymentState`**: commercetools never derives the order's payment state from its Payment, and commercetools Checkout creates the order without one. A dedicated `order-subscriber` application subscribes to the `OrderCreated` message and records what is true at that moment — `Paid`, `Pending`, or nothing when neither is truthful (for example a card authorized but not captured). It only ever writes onto an unset field. More information in [Order payment state](./context/business-rules/order-payment-state.md).
-- **Bank transfer (`customer_balance`)**: EU bank transfer through the Payment Element. The shopper receives wire instructions, the order is recorded as `Pending`, and settlement days later moves it to `Paid`. Requires a customer on the PaymentIntent and no `setup_future_usage` — subscription carts need `flowType: pi_first` because they set it.
+- **Bank transfer (`customer_balance`)**: EU bank transfer through the Payment Element. The shopper receives wire instructions, the order is recorded as `Pending`, and settlement days later moves it to `Paid`. Requires a customer on the PaymentIntent and no `setup_future_usage`.
 
 ## Prerequisite
 
@@ -80,9 +80,9 @@ The following webhooks are currently supported, and the payment transactions in 
 - **payment_intent.canceled**: Modified the payment transaction Authorization to Failure and create a payment transaction CancelAuthorization: Success. Now includes proper amount handling for canceled payments using the enhanced `populateAmountCanceled` method.
 - **payment_intent.succeeded**: Creates a payment transaction Charge: Success.
 - **payment_intent.payment_failed**: Modify the payment transaction Authorization to Failure.
-- **payment_intent.processing**: Async settlement (crypto/stablecoin). Creates/transitions a payment transaction Authorization: Pending (deduped via existing-transaction check), finalized to Success on `payment_intent.succeeded`. Write failures are re-thrown so Stripe retries. More information in [Crypto / Stablecoin Payments](./processor/README.md#crypto--stablecoin-payments-async-settlement).
+- **payment_intent.processing**: Async settlement (crypto/stablecoin). Creates/transitions a payment transaction Authorization: Pending (deduped via existing-transaction check), finalized to Success on `payment_intent.succeeded`. More information in [Crypto / Stablecoin Payments](./processor/README.md#crypto--stablecoin-payments-async-settlement).
 - **payment_intent.requires_action**: Method-dependent, and the difference matters. For a **bank transfer** (`next_action.type = display_bank_transfer_instructions`) this creates a payment transaction Authorization: Pending for the PaymentIntent's amount — a shopper who has been handed wire instructions has not failed, they have not paid *yet*. For **every other** payment method that emits this event — card 3DS, Boleto, redirect-based methods — no commercetools transaction is created; authentication is handled client-side by Stripe.js. The discrimination happens at the route via `isBankTransferNextAction()`, which fails closed. More information in [Bank Transfer](./processor/README.md#bank-transfer-customer_balance).
-- **payment_intent.partially_funded**: A bank transfer funded in instalments. Deliberately creates **no** transaction — the order already reflects pending, and a partial deposit sits in the customer's cash balance rather than on the platform balance. The interface interaction is still persisted as an audit trail.
+- **payment_intent.partially_funded**: A bank transfer funded in instalments. Deliberately creates **no** transaction — the order already reflects pending, and a partial deposit sits in the customer's cash balance rather than on the platform balance.
 - **charge.refunded**: Creates a payment transaction Refund to Success and a Chargeback to Success. When `STRIPE_ENABLE_MULTI_OPERATIONS` is enabled, the system uses enhanced refund tracking to properly handle multiple refund events by retrieving the latest refund information from Stripe. When disabled, basic refund tracking is used. More information in [Enhanced support for multiple refunded events](./processor/README.md#enhanced-refund-processing)
 - **refund.updated** / **refund.failed**: Create a payment transaction Refund: Failure, and **only** when the refund's status is `failed` or `canceled`. A refund that succeeds produces no second write, because `charge.refunded` already owns the success side. On delayed rails, a bank transfer refund is created `pending` and resolves minutes to days later. More information in [`business-rules/refunds-reversals.md`](./context/business-rules/refunds-reversals.md) Rule 6.
 - **customer_cash_balance_transaction.created**: Observability only — never converted to a commercetools transaction. The event is customer-scoped and carries no `ct_payment_id`. The `funding_reversed` and `adjusted_for_overdraft` cases log at **error** level.
@@ -100,7 +100,7 @@ Before installing the connector, you must create a Stripe account and obtain the
 1. **STRIPE_SECRET_KEY**: Provided by Stripe. Secret and stored securely in your web or mobile app's server-side code (such as in an environment variable or credential management system) to call Stripe APIs.
 2. **STRIPE_CAPTURE_METHOD**: Configuration that enables the capture method selected by the user. The capture method controls when Stripe will capture the fundsthe customer's account. Possible enum values:
    - `automatic`: Stripe automatically captures funds when the customer authorizes the Payment.
-   - `automatic_async`: (Default) Stripe asynchronously captures funds when the customer authorizes the Payment. Recommended over `capture_method=automatic` due to improved latency. Read the [integration guide](https://docs.stripe.com/elements/appearance-api) for more information.
+   - `automatic_async`: Stripe asynchronously captures funds when the customer authorizes the Payment. Recommended over `capture_method=automatic` due to improved latency. Read the [integration guide](https://docs.stripe.com/elements/appearance-api) for more information.
    - `manual`: Places a hold on the funds when the customer authorizes the Payment but doesn't capture the funds until later. (Not all payment methods support this.)
 3. **STRIPE_APPEARANCE_PAYMENT_ELEMENT**: This configuration enables the theming for the payment element component. The value needs to be a valid stringified JSON. More information about the properties can be found [here](https://docs.stripe.com/elements/appearance-api).
 ```
@@ -122,7 +122,7 @@ Before installing the connector, you must create a Stripe account and obtain the
 8. **STRIPE_PUBLISHABLE_KEY**: Provided by Stripe. The key is to create the Payment Element component on the front end.
 9. **STRIPE_APPLE_PAY_WELL_KNOWN**: This is the domain association file from Stripe. Use to verify the domain for Apple Pay. More information can be found [here](https://stripe.com/docs/apple-pay/web).
 10. **MERCHANT_RETURN_URL**: This is the return URL used on the confirmPayment return_url parameter. The Buy Now Pay Later payment methods will send the Stripe payment_intent in the URL; the Merchant will need to retrieve the payment intent and look for the metadata ct_payment_id is add in the commercetools Checkout SDK paymentReference.
-11. **STRIPE_CAPTURE_METHOD**: This is the capture method used for the Payment. It can be either `automatic` or `manual`. The default value is `automatic`.
+11. **STRIPE_CAPTURE_METHOD**: This is the capture method used for the Payment. The default value is `automatic`.
 12. **STRIPE_WEBHOOK_ID**: This is the unique identifier for the Stripe Webhook Endpoint.
 13. **STRIPE_COLLECT_BILLING_ADDRESS**: This is the configuration for the Stripe collect billing address in the payment element. The default value is `auto`. More information can be found [here](https://docs.stripe.com/payments/payment-element/control-billing-details-collection).
 14. **STRIPE_ENABLE_MULTI_OPERATIONS**: This is an opt-in feature flag to enable advanced multicapture and multirefund support. When enabled (`true`), the connector processes multiple partial captures and refunds on a single payment. The default value is `false`. **Important**: This feature requires multicapture to be enabled in your Stripe account. More information in [Multicapture Support](./processor/README.md#multicapture-support) and [Enhanced Refund Processing](./processor/README.md#enhanced-refund-processing).
@@ -134,7 +134,7 @@ Before installing the connector, you must create a Stripe account and obtain the
 17. **CT_CUSTOM_TYPE_STRIPE_CUSTOMER_KEY**: Custom type key for storing Stripe customer ID on commercetools customers. Default: `payment-connector-stripe-customer-id`
 18. **CT_CUSTOM_TYPE_SUBSCRIPTION_LINE_ITEM_KEY**: Custom type key for subscription line items. Default: `payment-connector-subscription-line-item-type`
 19. **CT_PRODUCT_TYPE_SUBSCRIPTION_KEY**: Product type key for subscription information. Default: `payment-connector-subscription-information`
-20. **STRIPE_API_VERSION**: Stripe API version to use for API requests. Default: `2025-12-15.clover`
+20. **STRIPE_API_VERSION**: Stripe API version of the ephemeral keys handed to the client-side SDK; server-side Stripe calls use the version pinned in code. Default: `2025-12-15.clover`
 21. **STRIPE_EXPRESS_ELEMENT_OPTIONS**: Optional JSON configuration for the Express Checkout Element options. Supported fields: `buttonHeight`, `buttonTheme`, `buttonType`, `emailRequired`, `layout`, `paymentMethodOrder`, `phoneNumberRequired`. The value needs to be a valid stringified JSON. Example: `{"buttonHeight":48,"emailRequired":true,"paymentMethodOrder":["apple_pay","google_pay"]}`. More information about the properties can be found in the [Stripe Express Checkout Element docs](https://docs.stripe.com/js/elements/express_checkout_element).
 22. **STRIPE_PAYMENT_FLOW**: Controls the Stripe Elements initialization strategy. Possible values: `deferred` (default, PaymentIntent created at submit time via `GET /payments`) or `pi_first` (PaymentIntent created eagerly so Elements can be initialized with `clientSecret`; required for payment methods such as Blik that must bind to a PaymentIntent before rendering).
 23. **STRIPE_PAYMENT_BEHAVIOR_RULES**: Optional JSON map, keyed by ISO country code or commercetools store key, that overrides `captureMethod`, `flowType`, `setupFutureUsage`, `collectBillingAddress`, and `euBankTransferCountry` per cart (e.g. `{"MX":{"captureMethod":"manual"},"store-ca":{"flowType":"pi_first"},"DE":{"euBankTransferCountry":"DE"}}`). Flat env vars remain the default for carts that match no key. Malformed JSON aborts startup. The key is matched against `cart.country`, falling back to `cart.store.key` — both merchant-controlled; shopper-supplied billing and shipping countries deliberately do not select a rule. More information in [Payment Behavior Rules](./processor/README.md#payment-behavior-rules--pi-first-flow).
@@ -177,120 +177,7 @@ In addition, the tax integration connector template has a folder structure, as l
 └── connect.yaml
 ```
 
-The connect deployment configuration specifie in `connect.yaml`, the information needed to publish the application. Following is the deployment configuration used by the Enabler and Processor modules
-
-```
-deployAs:
-  - name: enabler
-    applicationType: assets
-  - name: order-subscriber
-    applicationType: event
-    endpoint: /orderSubscriber
-    scripts:
-      postDeploy: npm install && npm run build && npm run connector:post-deploy
-      preUndeploy: npm install && npm run build && npm run connector:pre-undeploy
-    configuration:
-      standardConfiguration:
-        - key: CTP_PROJECT_KEY
-          description: commercetools project key
-          required: true
-        - key: CTP_AUTH_URL
-          description: commercetools Auth URL (example - https://auth.europe-west1.gcp.commercetools.com).
-          required: true
-          default: https://auth.europe-west1.gcp.commercetools.com
-        - key: CTP_API_URL
-          description: commercetools API URL (example - https://api.europe-west1.gcp.commercetools.com).
-          required: true
-          default: https://api.europe-west1.gcp.commercetools.com
-      securedConfiguration:
-        - key: CTP_CLIENT_ID
-          description: commercetools client ID. Needs manage_orders to write Order.paymentState.
-          required: true
-        - key: CTP_CLIENT_SECRET
-          description: commercetools client secret.
-          required: true
-  - name: processor
-    applicationType: service
-    endpoint: /
-    scripts:
-      postDeploy: npm install && npm run connector:post-deploy
-      preUndeploy: npm install && npm run connector:pre-undeploy
-    configuration:
-      standardConfiguration:
-        - key: CTP_PROJECT_KEY
-          description: commercetools project key
-          required: true
-        - key: CTP_AUTH_URL
-          description: commercetools Auth URL (example - https://auth.europe-west1.gcp.commercetools.com).
-          required: true
-          default: https://auth.europe-west1.gcp.commercetools.com
-        - key: CTP_API_URL
-          description: commercetools API URL (example - https://api.europe-west1.gcp.commercetools.com).
-          required: true
-          default: https://api.europe-west1.gcp.commercetools.com
-        - key: CTP_SESSION_URL
-          description: Session API URL (example - https://session.europe-west1.gcp.commercetools.com).
-          required: true
-          default: https://session.europe-west1.gcp.commercetools.com
-        - key: CTP_CHECKOUT_URL
-          description: Checkout API URL (example - https://checkout.europe-west1.gcp.commercetools.com).
-          required: true
-          default: https://checkout.europe-west1.gcp.commercetools.com
-        - key: CTP_JWKS_URL
-          description: JWKs url (example - https://mc-api.europe-west1.gcp.commercetools.com/.well-known/jwks.json)
-          required: true
-          default: https://mc-api.europe-west1.gcp.commercetools.com/.well-known/jwks.json
-        - key: CTP_JWT_ISSUER
-          description: JWT Issuer for jwt validation (example - https://mc-api.europe-west1.gcp.commercetools.com)
-          required: true
-          default: https://mc-api.europe-west1.gcp.commercetools.com
-        - key: STRIPE_CAPTURE_METHOD
-          description: Stripe capture method (example - manual|automatic).
-          default: automatic
-        - key: STRIPE_WEBHOOK_ID
-          description: Stripe unique identifier for the Webhook Endpoints (example - we_*****).
-          required: true
-        - key: STRIPE_APPEARANCE_PAYMENT_ELEMENT
-          description: Stripe Appearance for Payment Element (example - {"theme":"night","labels":"floating"} ).
-        - key: STRIPE_LAYOUT
-          description: Stripe Layout for Payment Element (example - {"type":"accordion","defaultCollapsed":false,"radios":true,"spacedAccordionItems":false} ).
-          default: '{"type":"tabs","defaultCollapsed":false}'
-        - key: STRIPE_PUBLISHABLE_KEY
-          description: Stripe Publishable Key
-          required: true
-        - key: STRIPE_APPLE_PAY_WELL_KNOWN
-          description: Domain association file from Stripe. (example - https://stripe.com/files/apple-pay/apple-developer-merchantid-domain-association)
-        - key: STRIPE_SAVED_PAYMENT_METHODS_CONFIG
-          description: Stripe configuration for saved payment methods (example - {"payment_method_save":"enabled","payment_method_save_usage":"off_session","payment_method_redisplay":"enabled","payment_method_redisplay_limit":10}).
-          default: '{"payment_method_save":"disabled"}'
-        - key: MERCHANT_RETURN_URL
-          description: Merchant return URL
-          required: true
-        - key: PAYMENT_INTERFACE
-          description: The payment interface value used in the commercetools payment/payment methods. Default value is "checkout-stripe".
-          required: false
-        - key: STRIPE_COLLECT_BILLING_ADDRESS
-          description: Stripe collect billing address information (example - 'auto' | 'never' | 'if_required').
-          default: 'auto'
-          required: true
-        - key: STRIPE_ENABLE_MULTI_OPERATIONS
-          description: Enable multicapture and multirefund support. Requires multicapture to be enabled in your Stripe account (example - true | false).
-          default: 'false'
-      securedConfiguration:
-        - key: CTP_CLIENT_SECRET
-          description: commercetools client secret.
-          required: true
-        - key: CTP_CLIENT_ID
-          description: commercetools client ID with manage_payments, manage_orders, view_sessions, view_api_clients, manage_checkout_payment_intents, introspect_oauth_tokens, manage_types and view_types scopes
-          required: true
-        - key: STRIPE_SECRET_KEY
-          description: Stripe secret key (example - sk_*****).
-          required: true
-        - key: STRIPE_WEBHOOK_SIGNING_SECRET
-          description: Stripe Webhook signing secret  (example - whsec_*****).
-          required: true
-
-```
+The connect deployment configuration specifie in `connect.yaml`, the information needed to publish the application.
 
 Here, you can see the details about various variables in the configuration
 - `CTP_PROJECT_KEY`: The key to the commercetools composable commerce project.
@@ -300,11 +187,11 @@ Here, you can see the details about various variables in the configuration
 - `CTP_SESSION_URL`: The URL for session creation in the commercetools platform. Connectors rely on the session created to share information between the enabler and processor. The default value is `https://session.europe-west1.gcp.commercetools.com`.
 - `CTP_JWKS_URL`: The JSON Web Key Set URL. Default value is `https://mc-api.europe-west1.gcp.commercetools.com/.well-known/jwks.json`
 - `CTP_JWT_ISSUER`: The issuer inside JSON Web Token, required in the JWT validation process. The default value is `https://mc-api.europe-west1.gcp.commercetools.com`
-- `STRIPE_CAPTURE_METHOD`: Stripe capture method (manual or automatic), default value: automatic.
+- `STRIPE_CAPTURE_METHOD`: Stripe capture method, default value: automatic.
 - `STRIPE_APPEARANCE_PAYMENT_ELEMENT`: Stripe Elements supports visual customization, which allows you to match the design of your site with the `appearance` option. This value has the specific appearance of the Payment Element component. The value needs to be a valid stringified JSON. More information about the properties can be found [here](https://docs.stripe.com/elements/appearance-api).
 - `STRIPE_LAYOUT`: Stripe allows you to customize the Payment Element's Layout to fit your checkout flow (accordions or tabs). Default value is `{"type":"tabs","defaultCollapsed":false}`
 - `CTP_CLIENT_SECRET`: The client secret of commercetools composable commerce user account. It is used in commercetools for clients to communicate with commercetools composable commerce via SDK.
-- `CTP_CLIENT_ID`: The client ID of your commercetools composable commerce user account. It is used in commercetools for clients to communicate with commercetools composable commerce via SDK. Expected scopes are: `manage_payments` `manage_orders` `view_sessions` `view_api_clients` `manage_checkout_payment_intents` `introspect_oauth_tokens` `manage_types` `view_types`.
+- `CTP_CLIENT_ID`: The client ID of your commercetools composable commerce user account. It is used in commercetools for clients to communicate with commercetools composable commerce via SDK.
 - `STRIPE_SECRET_KEY`: Stripe authenticates your API requests using your account's API keys
 - `STRIPE_PUBLISHABLE_KEY`: Stripe authenticates your frontend requests using your account's Publishable keys
 - `STRIPE_WEBHOOK_ID`: Stripe unique identifier for the [Webhook Endpoints](https://docs.stripe.com/api/webhook_endpoints)
@@ -317,12 +204,12 @@ Here, you can see the details about various variables in the configuration
 - `STRIPE_COLLECT_BILLING_ADDRESS`: Stripe allows you to collect the billing address in the Payment Element. Possible values: `auto`, `never`, `if_required`. The default value is `auto`. More information can be found [here](https://docs.stripe.com/payments/payment-element/control-billing-details-collection).
 - `STRIPE_ENABLE_MULTI_OPERATIONS`: Opt-in feature flag to enable advanced multicapture and multirefund support. When set to `true`, enables processing of multiple partial captures and refunds on a single payment intent. Default value is `false`. **Important**: This feature requires multicapture to be enabled in your Stripe account settings. See [Multicapture Support](./processor/README.md#multicapture-support) and [Enhanced Refund Processing](./processor/README.md#enhanced-refund-processing) for implementation details.
 - `STRIPE_EXPRESS_ELEMENT_OPTIONS`: Optional JSON configuration for the Express Checkout Element options. Supported fields: `buttonHeight`, `buttonTheme`, `buttonType`, `emailRequired`, `layout`, `paymentMethodOrder`, `phoneNumberRequired`. The value needs to be a valid stringified JSON. Example: `{"buttonHeight":48,"emailRequired":true,"paymentMethodOrder":["apple_pay","google_pay"]}`. More information in the [Stripe Express Checkout Element docs](https://docs.stripe.com/js/elements/express_checkout_element).
-- `STRIPE_PAYMENT_INTENT_SETUP_FUTURE_USAGE`: Override the `setup_future_usage` value for PaymentIntent creation independently from Customer Session configuration. Values: `off_session`, `on_session`, or empty/`none`/`null`/`undefined` to exclude it from PaymentIntent. **Note**: Recurring carts always use `off_session` regardless of this override to ensure compatibility with recurring order processing.
+- `STRIPE_PAYMENT_INTENT_SETUP_FUTURE_USAGE`: Override the `setup_future_usage` value for PaymentIntent creation independently from Customer Session configuration. Values: `off_session`, `on_session`, or empty/`none`/`null`/`undefined` to exclude it from PaymentIntent.
 - `CT_CUSTOM_TYPE_LAUNCHPAD_PURCHASE_ORDER_KEY`: Custom type key for launchpad purchase order number. Default: `payment-launchpad-purchase-order`
 - `CT_CUSTOM_TYPE_STRIPE_CUSTOMER_KEY`: Custom type key for storing Stripe customer ID. Default: `payment-connector-stripe-customer-id`
 - `CT_CUSTOM_TYPE_SUBSCRIPTION_LINE_ITEM_KEY`: Custom type key for subscription line items. Default: `payment-connector-subscription-line-item-type`
 - `CT_PRODUCT_TYPE_SUBSCRIPTION_KEY`: Product type key for subscription information. Default: `payment-connector-subscription-information`
-- `STRIPE_API_VERSION`: Stripe API version to use for API requests. Default value is `2025-12-15.clover`. This version is used when creating ephemeral keys for customer sessions.
+- `STRIPE_API_VERSION`: Stripe API version of the ephemeral keys handed to the client-side SDK; server-side Stripe calls use the version pinned in code. Default value is `2025-12-15.clover`.
 - `STRIPE_PAYMENT_FLOW`: Controls the Stripe Elements initialization strategy. Values: `deferred` (default) or `pi_first` (required for Blik).
 - `STRIPE_PAYMENT_BEHAVIOR_RULES`: Optional JSON map keyed by ISO country code or commercetools store key that overrides `captureMethod`, `flowType`, `setupFutureUsage`, `collectBillingAddress`, and `euBankTransferCountry` per cart. Matched on `cart.country` falling back to `cart.store.key`. Flat env vars remain the default for unmatched carts. Malformed JSON aborts startup.
 - `STRIPE_BEHAVIOR_PAYMENT_ELEMENT`: Optional JSON configuration for `elements.create('payment', options)` (Elements Behavior). Supported fields: `terms`, `wallets`, `defaultValues`, `fields`, `business`, `paymentMethodOrder`, `readOnly`, `layout`. Values set here take priority over the legacy `STRIPE_LAYOUT`/`STRIPE_COLLECT_BILLING_ADDRESS` variables per attribute.

@@ -51,12 +51,14 @@ import {
 } from '../libs/fastify/context/context';
 import { stripeApi, wrapStripeError } from '../clients/stripe.client';
 import { log } from '../libs/logger';
+import { errorLogFields } from '../libs/logger/error-log-fields';
 import crypto from 'crypto';
 import { StripeEventConverter } from './converters/stripeEventConverter';
 import { stripeCustomerIdCustomType, stripeCustomerIdFieldName } from '../custom-types/custom-types';
 import { getCustomFieldUpdateActions } from '../services/commerce-tools/customTypeHelper';
 import {
   amountCoversOrderTotal,
+  paymentCarriesConnectorBinding,
   isBankTransferNextAction,
   isValidUUID,
   ORDER_PAYMENT_STATE_BY_EVENT,
@@ -74,7 +76,7 @@ import { CT_CUSTOM_FIELD_TAX_CALCULATIONS } from '../constants';
  * Both write the Pending authorization that an async settlement depends on — crypto via
  * `payment_intent.processing`, bank transfer via `payment_intent.requires_action`. Losing that
  * write leaves the payment with no record of the in-flight authorization while the money is
- * genuinely on its way, so the webhook answers non-2xx and Stripe retries (KI-001). The dedup
+ * genuinely on its way, so the webhook answers non-2xx and Stripe retries. The dedup
  * guard below is what makes the retry safe.
  *
  * `payment_intent.partially_funded` is deliberately NOT a member: it writes no transaction, so a
@@ -187,6 +189,23 @@ type RecurringChargeTarget =
 type RecurringPaymentResolution =
   | { kind: 'resolved'; response: TransactionResponseDTO }
   | { kind: 'payment'; ctPayment: Payment };
+
+/**
+ * Logs the settled payments the coverage sum IGNORED for lacking the connector binding, at the
+ * level the decision deserves: WARN only when the order is left short — not written, needs manual review;
+ * INFO when the bound settlements covered the order anyway and `Paid` is written, so a covered order
+ * never pages anyone. Ids only, never an amount a shopper could have written.
+ */
+const logUnboundSettlements = (orderId: string, unboundSettledPaymentIds: string[], covered: boolean): void => {
+  if (unboundSettledPaymentIds.length === 0) return;
+  (covered ? log.info : log.warn)('Charge/Success ignored: its payment does not carry the connector binding', {
+    orderId,
+    unboundSettledPaymentIds,
+    reason: covered
+      ? 'settlement without server-set provenance (createdBy/interfaceId); bound settlements cover the order'
+      : 'settlement without server-set provenance (createdBy/interfaceId), needs manual review',
+  });
+};
 
 export class StripePaymentService extends AbstractPaymentService {
   private stripeEventConverter: StripeEventConverter;
@@ -369,7 +388,11 @@ export class StripePaymentService extends AbstractPaymentService {
         pspReference: response.id,
       };
     } catch (error) {
-      log.error('Error capturing payment in Stripe', { error });
+      log.error('Error capturing payment in Stripe', {
+        ...errorLogFields(error),
+        paymentId: request.payment.id,
+        paymentIntentId: request.payment.interfaceId,
+      });
       return {
         outcome: PaymentModificationStatus.REJECTED,
         pspReference: request.payment.interfaceId as string,
@@ -397,7 +420,11 @@ export class StripePaymentService extends AbstractPaymentService {
 
       return { outcome: PaymentModificationStatus.APPROVED, pspReference: response.id };
     } catch (error) {
-      log.error('Error canceling payment in Stripe', { error });
+      log.error('Error canceling payment in Stripe', {
+        ...errorLogFields(error),
+        paymentId: request.payment.id,
+        paymentIntentId: request.payment.interfaceId,
+      });
       return {
         outcome: PaymentModificationStatus.REJECTED,
         pspReference: request.payment.interfaceId as string,
@@ -465,7 +492,7 @@ export class StripePaymentService extends AbstractPaymentService {
       // idempotencyKey: refunds.create was the only write on a money-returning path without one,
       // and for refunds that difference is money — a retried commercetools refundPayment (client
       // retry, proxy replay, redelivery) issued a SECOND real refund. It is not the only Stripe
-      // write in this service lacking a key: capture and cancel still have none (KI-007).
+      // write in this service lacking a key: capture and cancel still have none.
       //
       // WHY THERE IS NO SEQUENCE NUMBER IN THIS KEY. The sibling connector keys on
       // `refund-{id}-{amount}-{refundSequence}`, counting Refund transactions already on the
@@ -484,7 +511,7 @@ export class StripePaymentService extends AbstractPaymentService {
       // `payment.id` is the platform-entity-derived component. `amount` is a DISCRIMINATOR — it is
       // caller-supplied, and AmountSchema (Type.Integer()) validates neither positivity nor a
       // ceiling against the captured amount, so Stripe is the sole cap. Varying it by one cent
-      // yields a fresh key and bypasses the dedupe entirely.
+      // yields a fresh key, so the dedupe would not apply.
       const response = await stripeApi().refunds.create(
         {
           payment_intent: paymentIntentId,
@@ -511,7 +538,7 @@ export class StripePaymentService extends AbstractPaymentService {
       // the caller reconcile and discover that in case 1 the refund already exists, rather than
       // concluding nothing happened and refunding a second time by hand.
       //
-      // But note what it is NOT: per KI-002 the REJECTED path writes nothing to commercetools — no
+      // But note what it is NOT: the REJECTED path writes nothing to commercetools — no
       // transaction, no state update — so this id reaches only the HTTP response body, which in
       // case 1 is precisely the response that went missing. THE DURABLE ARTIFACT IS THE log.error
       // BELOW, not pspReference. Do not treat the return value as the record.
@@ -560,7 +587,11 @@ export class StripePaymentService extends AbstractPaymentService {
 
       return { outcome: PaymentModificationStatus.RECEIVED, pspReference: response.id };
     } catch (error) {
-      log.error('Error refunding payment in Stripe', { error });
+      log.error('Error refunding payment in Stripe', {
+        ...errorLogFields(error),
+        paymentId: request.payment.id,
+        paymentIntentId: request.payment.interfaceId,
+      });
       return {
         outcome: PaymentModificationStatus.REJECTED,
         pspReference: request.payment.interfaceId as string,
@@ -816,7 +847,7 @@ export class StripePaymentService extends AbstractPaymentService {
       expressCustomerSession,
     );
 
-    // SB3-231 — Reuse, don't recreate. A duplicate express-checkout confirm (or any repeated
+    // Reuse, don't recreate. A duplicate express-checkout confirm (or any repeated
     // GET /payments on the same cart) must not stack a second PaymentIntent + Payment and double-charge
     // the shopper. commercetools accepts multiple payments per cart by design, so the guard lives here.
     // Placed after stripeCustomerId + expressWithCustomer are resolved so the setup_future_usage we match
@@ -850,7 +881,7 @@ export class StripePaymentService extends AbstractPaymentService {
     let paymentIntent!: Stripe.PaymentIntent;
 
     try {
-      // SB3-231 — Per-call random idempotency key for the Stripe create. A stable cart+amount key was
+      // Per-call random idempotency key for the Stripe create. A stable cart+amount key was
       // rejected: Stripe replays the cached CREATE response for 24h, so once the original PI is
       // canceled/expired the reuse check above falls through and a stable key would replay the dead PI,
       // stranding the cart. Duplicate prevention lives in commercetools instead: the sequential case is
@@ -889,7 +920,7 @@ export class StripePaymentService extends AbstractPaymentService {
       }),
     });
 
-    // SB3-231 — Unique Payment.key = the concurrent-create mutex (KI-028 pattern). Two GET /payments that
+    // Unique Payment.key = the concurrent-create mutex. Two GET /payments that
     // both passed the reuse check (same cart + same version) reach here; CT's unique-key constraint lets
     // only one createPayment win — the loser gets DuplicateField and reuses the winner below, so the cart
     // never ends up with two Payments. Keyed on cart id + version so a later legitimate create (the version
@@ -1041,7 +1072,7 @@ export class StripePaymentService extends AbstractPaymentService {
   }
 
   /**
-   * SB3-231 — Turns a {@link findReusablePayment} result into the create-path response. Returns the reuse
+   * Turns a {@link findReusablePayment} result into the create-path response. Returns the reuse
    * DTO (and logs it) when a PI is being reused, throws when a payment is already in progress for the cart
    * (a second PI would double-charge), or returns `undefined` so the caller creates a fresh PaymentIntent.
    */
@@ -1079,7 +1110,7 @@ export class StripePaymentService extends AbstractPaymentService {
   }
 
   /**
-   * SB3-231 — Handles a commercetools DuplicateField on the unique create-Payment key (the concurrent-create
+   * Handles a commercetools DuplicateField on the unique create-Payment key (the concurrent-create
    * mutex): reuses the winning Payment's PaymentIntent so the cart never ends up with two Payments. Rethrows
    * the original error when it is not a duplicate-key error or the winner cannot be reused.
    */
@@ -1153,7 +1184,7 @@ export class StripePaymentService extends AbstractPaymentService {
   }
 
   /**
-   * SB3-231 (2nd review, Finding #1) — Ensures the cart references the winner payment, returning whether it
+   * Ensures the cart references the winner payment, returning whether it
    * does by the end. If already referenced → true. Otherwise attach it: on success → true. On attach failure,
    * re-read the cart: if a concurrent winner attached it meanwhile → true (the legitimate race); if it still
    * does not reference the winner → false, so the caller rethrows instead of handing back an unattached,
@@ -1185,7 +1216,7 @@ export class StripePaymentService extends AbstractPaymentService {
   }
 
   /**
-   * SB3-231 — Finds an existing, still-active Stripe payment already attached to the cart so a repeated
+   * Finds an existing, still-active Stripe payment already attached to the cart so a repeated
    * `GET /payments` (e.g. a duplicate express-checkout confirm) reuses it instead of creating a second
    * PaymentIntent + Payment — which commercetools would accept and the shopper would be charged for twice.
    *
@@ -1225,7 +1256,7 @@ export class StripePaymentService extends AbstractPaymentService {
   }
 
   /**
-   * SB3-231 — Evaluates ONE cart payment ref as a reuse candidate for {@link findReusablePayment}.
+   * Evaluates ONE cart payment ref as a reuse candidate for {@link findReusablePayment}.
    * Returns `reuse` / `in_progress` exactly as that method would, or `skip` when the ref does not qualify
    * (unresolvable, not this connector's, amount/config drift, PI no longer open) so the caller moves on.
    * Extracted so the loop body stays flat and both methods keep a low cognitive complexity.
@@ -1300,7 +1331,7 @@ export class StripePaymentService extends AbstractPaymentService {
   }
 
   /**
-   * SB3-231 — Final gate before a reuse candidate is handed back: self-heal the ct_payment_id stamp. If the
+   * Final gate before a reuse candidate is handed back: self-heal the ct_payment_id stamp. If the
    * create path's updatePaymentIntentMetadata failed AFTER addPayment, the cart carries a Payment whose open
    * PI has no (or a stale) ct_payment_id; reusing it as-is would charge the shopper and then be rejected at
    * confirm (assertPaymentIntentIdentity) and skipped by the webhook — money taken, no CT record. Re-stamp
@@ -1329,7 +1360,7 @@ export class StripePaymentService extends AbstractPaymentService {
   }
 
   /**
-   * SB3-231 — True when an open PaymentIntent's configuration still matches what the create path WOULD apply
+   * True when an open PaymentIntent's configuration still matches what the create path WOULD apply
    * for this request: capture method, applied setup_future_usage, customer binding and shipping presence. A
    * PI minted for a different flow (e.g. an express-without-customer PI with no customer/shipping) must NOT be
    * handed to a drop-in call that needs them bound. Normalizes Stripe `null` to `undefined`.
@@ -1557,7 +1588,7 @@ export class StripePaymentService extends AbstractPaymentService {
     });
     const amountPlanned = ctPayment.amountPlanned;
 
-    // SECURITY — Payment↔Cart binding (defense-in-depth against the cross-cart binding exploit).
+    // SECURITY — Payment↔Cart binding (defense-in-depth: a payment is confirmed only from the cart it was created for).
     // The confirm is authorized against the SESSION cart (`getCartIdFromContext`), but the payment
     // being confirmed is named independently by `paymentReference`. A shopper can create a
     // PaymentIntent + Payment on one cart and re-point that Payment at another cart via `/me/carts`
@@ -1579,7 +1610,7 @@ export class StripePaymentService extends AbstractPaymentService {
       log.warn('updatePaymentIntentStripeSuccessful: failed to retrieve PaymentIntent from Stripe', {
         paymentIntentId,
         paymentReference,
-        error: e,
+        ...errorLogFields(e),
       });
       throw new Error(`Invalid PaymentIntent: could not retrieve from Stripe`);
     }
@@ -1670,7 +1701,7 @@ export class StripePaymentService extends AbstractPaymentService {
   }
 
   /**
-   * SECURITY — Payment↔Cart binding (defense-in-depth against the cross-cart binding exploit).
+   * SECURITY — Payment↔Cart binding (defense-in-depth: a payment is confirmed only from the cart it was created for).
    * The confirm is authorized against the SESSION cart (`getCartIdFromContext`), but the payment being
    * confirmed is named independently by `paymentReference`. A shopper can create a PaymentIntent +
    * Payment on one cart and re-point that Payment at another cart via `/me/carts` before confirming,
@@ -1699,11 +1730,11 @@ export class StripePaymentService extends AbstractPaymentService {
    *
    * (a) `metadata.ct_payment_id` must equal `paymentReference` — the PI belongs to this CT payment.
    * (b) `metadata.cart_id` must equal the session cart. The pre-retrieve `assertCartReferencesPayment`
-   *     only proves the SESSION cart references the payment; it does NOT catch the attacker who confirms
+   *     only proves the SESSION cart references the payment; it does NOT cover a confirm made
    *     from the DESTINATION cart's session (Cart B, which — after re-pointing the payment via
    *     `/me/carts` — legitimately references P). The robust anchor is `metadata.cart_id`, stamped at
    *     CREATION (standard :~1050, express :~3080) = the ORIGINATING cart, immutable by the shopper.
-   *     Legit confirm: session cart === origin cart === metadata.cart_id → passes. Exploit (Cart B
+   *     Legit confirm: session cart === origin cart === metadata.cart_id → passes. Re-pointed confirm (Cart B
    *     session): B !== metadata(A) → rejected.
    *
    * Extracted from `updatePaymentIntentStripeSuccessful` to keep that method under the cognitive
@@ -1963,7 +1994,7 @@ export class StripePaymentService extends AbstractPaymentService {
    * asynchronous rail — reading the PaymentMethod fixes all of them with the same call.
    *
    * NEVER THROWS, and that is load-bearing rather than defensive. This sits in a webhook handler that
-   * must return non-2xx when a commercetools update fails so Stripe retries (KI-001); letting a
+   * must return non-2xx when a commercetools update fails so Stripe retries; letting a
    * cosmetic lookup fail the handler would turn a missing label into a redelivery loop against an
    * update that already succeeded. An unresolved method is logged and left unset.
    *
@@ -2013,7 +2044,7 @@ export class StripePaymentService extends AbstractPaymentService {
       // producing a 500 that Stripe retries for three days. Sustained 5xx can get the whole
       // webhook endpoint disabled, which takes down every event and not just this one.
       //
-      // THIS RETURNS 200, AND THAT IS NOT THE KI-001 VIOLATION IT RESEMBLES. KI-001 forbids
+      // THIS RETURNS 200, AND THAT DOES NOT BREAK THE RETRY RULE IT RESEMBLES. That rule forbids
       // answering 200 after a commercetools write FAILED, because a retry would fix it. Here no
       // write was attempted and no retry can ever help: the metadata will never appear on an
       // intent this connector did not create. Answering 5xx would buy three days of pointless
@@ -2221,7 +2252,7 @@ export class StripePaymentService extends AbstractPaymentService {
       }
     } catch (authTransitionError) {
       log.warn('Could not transition pending authorization to Success (non-blocking)', {
-        error: authTransitionError,
+        ...errorLogFields(authTransitionError),
         paymentId: updateData.id,
       });
     }
@@ -2256,10 +2287,10 @@ export class StripePaymentService extends AbstractPaymentService {
    * `connect.yaml` and `context/deployment.md`.
    *
    * BEST-EFFORT IS A CONTRACT, NOT A CAVEAT. This method never throws. `processStripeEvent()`
-   * rethrows for `ASYNC_PENDING_EVENTS` so Stripe retries a failed CT write (KI-001); if this
+   * rethrows for `ASYNC_PENDING_EVENTS` so Stripe retries a failed CT write; if this
    * method could propagate, an order-state failure would trigger that retry machinery for a write
    * that is not part of the payment record. The Payment object remains the source of truth for
-   * transaction state (ADR-003); the order's `paymentState` is a projection of it.
+   * transaction state; the order's `paymentState` is a projection of it.
    *
    * @param event A `payment_intent.*` event. Types absent from ORDER_PAYMENT_STATE_BY_EVENT no-op.
    */
@@ -2322,7 +2353,7 @@ export class StripePaymentService extends AbstractPaymentService {
       }
 
       // SECURITY — the settled amount must cover the order's gross total before we write Paid
-      // (cross-cart binding exploit). This is the async-rail half of the same guard the order-subscriber
+      // (a payment counts only toward an order it covers). This is the async-rail half of the same guard the order-subscriber
       // applies on the synchronous card path, and it uses the SAME pure rule (`amountCoversOrderTotal`,
       // duplicated byte-identical in `processor/src/utils.ts` and `order-subscriber/src/guard.ts`
       // because the two Connect apps cannot share code — separate deployAs, rootDir ./src).
@@ -2347,13 +2378,15 @@ export class StripePaymentService extends AbstractPaymentService {
         const orderGrossTotal = order.taxedPrice?.totalGross ?? order.totalPrice;
         const ourSettledCentAmount = paymentIntent.amount_received ?? 0;
         const settledCurrency = paymentIntent.currency ?? '';
-        const otherChargesCentAmount = await this.sumOtherPaymentsCharges(
+        const { centAmount: otherChargesCentAmount, unboundSettledPaymentIds } = await this.sumOtherPaymentsCharges(
           order,
           ctPaymentId,
           orderGrossTotal.currencyCode,
         );
         const settledCentAmount = ourSettledCentAmount + otherChargesCentAmount;
-        if (!amountCoversOrderTotal(settledCentAmount, settledCurrency, orderGrossTotal)) {
+        const covered = amountCoversOrderTotal(settledCentAmount, settledCurrency, orderGrossTotal);
+        logUnboundSettlements(order.id, unboundSettledPaymentIds, covered);
+        if (!covered) {
           log.warn('Order paymentState not written to Paid: the settled amount does not cover the order gross total', {
             orderId: order.id,
             eventType: event.type,
@@ -2489,34 +2522,52 @@ export class StripePaymentService extends AbstractPaymentService {
    * from the event's `amount_received`, so our payment (`excludePaymentId`) is EXCLUDED here to avoid
    * double-counting it — its `Charge/Success` may or may not be persisted yet. Every other payment's
    * already-persisted Success charges (e.g. a gift card charged through another connector) count toward
-   * coverage. Summing every connector's Success is safe: a shopper cannot forge one (`MyTransactionDraft`
-   * carries no `state`; only a `manage_payments` connector writes `Success`).
+   * coverage — but only on payments that carry the connector binding (`paymentCarriesConnectorBinding`);
+   * the ids of the settled payments it ignored are returned for the caller to log. The earlier
+   * claim that a shopper cannot send a `Success` was wrong: the My Payments API takes a full
+   * `TransactionDraft`. commercetools coerced it to `Initial` when tried live (2026-12-09), but that is
+   * not a documented contract, so this sum no longer relies on it.
    *
    * `getOrderByPaymentId` does NOT expand `paymentInfo.payments`, so each referenced payment is fetched.
    * Currency is matched case-insensitively (the gross code is upper-case `USD`, transaction codes too,
    * but the caller passes the gross code so this stays robust). A rejected fetch propagates to the
    * caller's outer try/catch, which logs and skips — the never-throw best-effort contract holds.
    */
-  private async sumOtherPaymentsCharges(order: Order, excludePaymentId: string, currencyCode: string): Promise<number> {
+  private async sumOtherPaymentsCharges(
+    order: Order,
+    excludePaymentId: string,
+    currencyCode: string,
+  ): Promise<{ centAmount: number; unboundSettledPaymentIds: string[] }> {
     const otherRefs = (order.paymentInfo?.payments ?? []).filter((ref) => ref.id !== excludePaymentId);
     if (otherRefs.length === 0) {
-      return 0;
+      return { centAmount: 0, unboundSettledPaymentIds: [] };
     }
     const payments = await Promise.all(otherRefs.map((ref) => this.ctPaymentService.getPayment({ id: ref.id })));
     const wanted = currencyCode.toLowerCase();
-    return payments
+    const isSettledCharge = (t: { type?: string; state?: string }) => t.type === 'Charge' && t.state === 'Success';
+    // Only a payment carrying the connector binding (server-set `createdBy` without a shopper,
+    // and an `interfaceId`) may count. A shopper can send a `Charge/Success` through the My Payments API;
+    // such a payment is ignored here and its id returned, so the caller logs it at the level the
+    // coverage decision deserves — never summed as money.
+    const ourInterface = getConfig().paymentInterface;
+    const unboundSettledPaymentIds = payments
+      .filter((p) => !paymentCarriesConnectorBinding(p, ourInterface) && (p.transactions ?? []).some(isSettledCharge))
+      .map((p) => p.id);
+    const centAmount = payments
+      .filter((p) => paymentCarriesConnectorBinding(p, ourInterface))
       .flatMap((p) => p.transactions ?? [])
       .filter(
         (t) => t.type === 'Charge' && t.state === 'Success' && (t.amount?.currencyCode ?? '').toLowerCase() === wanted,
       )
       .reduce((sum, t) => sum + (t.amount?.centAmount ?? 0), 0);
+    return { centAmount, unboundSettledPaymentIds };
   }
 
   /**
    * Issues `changePaymentState`, retrying once on a concurrent modification.
    *
    * commercetools requires the current `version` on every update and the SDK does NOT retry
-   * optimistic-locking failures (ADR-003, ADR-007) — so a 409 needs a re-fetch for the fresh
+   * optimistic-locking failures — so a 409 needs a re-fetch for the fresh
    * version, not a replay of the same body. One retry is enough for the contention this path
    * actually sees (commercetools Checkout finishing its own order write); a retry loop would only
    * turn a systematic conflict into a slow one.
@@ -2654,7 +2705,7 @@ export class StripePaymentService extends AbstractPaymentService {
         }
       }
     } catch (e) {
-      log.error('Error storing payment method in commercetools', { error: e, eventId: event.id });
+      log.error('Error storing payment method in commercetools', { ...errorLogFields(e), eventId: event.id });
       return;
     }
   }
@@ -2718,7 +2769,7 @@ export class StripePaymentService extends AbstractPaymentService {
         failureReason: refund.failure_reason,
       });
     } catch (e) {
-      // Deliberately re-thrown, unlike processStripeEventRefunded's swallow (KI-001/KI-002).
+      // Deliberately re-thrown, unlike processStripeEventRefunded's swallow.
       // Returning 200 after failing to write this correction would stop Stripe redelivering it,
       // and the payment would keep claiming a refund that never happened — the exact divergence
       // this method exists to close.
@@ -2881,7 +2932,7 @@ export class StripePaymentService extends AbstractPaymentService {
       const customer = await stripeApi().customers.retrieve(stripeCustomerId);
       return Boolean(customer && !customer.deleted && customer.metadata?.ct_customer_id === ctCustomerId);
     } catch (e) {
-      log.warn('Error validating Stripe customer ID', { error: e });
+      log.warn('Error validating Stripe customer ID', errorLogFields(e));
       return false;
     }
   }
@@ -2897,7 +2948,7 @@ export class StripePaymentService extends AbstractPaymentService {
 
       return customer.data[0];
     } catch (e) {
-      log.warn(`Error finding Stripe customer for ctCustomerId: ${ctCustomerId}`, { error: e });
+      log.warn(`Error finding Stripe customer for ctCustomerId: ${ctCustomerId}`, errorLogFields(e));
       return undefined;
     }
   }
@@ -2974,7 +3025,7 @@ export class StripePaymentService extends AbstractPaymentService {
       .execute()
       .then((response) => response.body)
       .catch((err) => {
-        log.warn(`Customer not found ${ctCustomerId}`, { error: err });
+        log.warn(`Customer not found ${ctCustomerId}`, errorLogFields(err));
         return;
       });
   }
@@ -3033,7 +3084,7 @@ export class StripePaymentService extends AbstractPaymentService {
    * Handles POST /operations/transactions — a server-to-server, off-session recurring charge against
    * a saved Stripe payment method, for commercetools recurring orders.
    *
-   * Trust model (Phase 3 security review): OAuth2 authenticates a MACHINE client and checks scopes
+   * Trust model: OAuth2 authenticates a MACHINE client and checks scopes
    * only — never a customer. So identity is resolved from unforgeable commercetools entities, never
    * from the caller body, and every decision fails closed. The saved method is resolved strictly from
    * CT and its Stripe ownership is asserted before charging (IDOR guard). The payment is linked to the
@@ -3286,7 +3337,7 @@ export class StripePaymentService extends AbstractPaymentService {
    * 8. Idempotency key — ALWAYS server-derived from the installment identity, never caller-varied. Inside the
    *    dedupe TOCTOU window (two concurrent triggers both read zero and both create) this deterministic key is
    *    the ONLY defense against a double charge, so the caller must not be able to change it. Namespaced so it
-   *    cannot collide with a refund-/capture key (hub Rule 4); never crypto.randomUUID (KI-007).
+   *    cannot collide with a refund-/capture key; never crypto.randomUUID.
    *    draft.idempotencyKey is intentionally NOT used.
    * 9. Dedicated off-session PaymentIntent params — deliberately NOT buildPaymentIntentCreateParams, which
    *    powers the live browser checkout and must not change. metadata.ct_payment_id is set inline in create()
@@ -3495,7 +3546,7 @@ export class StripePaymentService extends AbstractPaymentService {
     // The connect-payments-sdk wraps the raw ts-client BadRequest in a CommercetoolsAPIError (an Errorx):
     // `httpErrorStatus` instead of `statusCode`, `fields` (= the raw `body.errors` array) instead of `body`,
     // and the untouched raw error on `cause`. Match the wrapped shape, the raw shape, AND the cause so the
-    // DuplicateField is recognized regardless of where in the call stack the throw is caught (SB3-227/SB3-231).
+    // DuplicateField is recognized regardless of where in the call stack the throw is caught.
     const err = e as {
       statusCode?: number;
       httpErrorStatus?: number;

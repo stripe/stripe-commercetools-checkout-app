@@ -24,7 +24,7 @@ The enabler's whole UI: loading Stripe.js, creating the Payment Element and the 
 
 ## Constraints that affect this unit
 
-- `clientSecret` and `setupFutureUsage` cannot be combined in elements options (`processor/src/services/stripe-payment.service.ts:1887-1889`), which is why `pi_first` drops `setup_future_usage`.
+- `clientSecret` and `setupFutureUsage` cannot be combined in elements options (`processor/src/services/stripe-payment.service.ts:1918-1920`), which is why `pi_first` drops `setup_future_usage`.
 - Only `redirect: 'if_required'`; redirect methods return to `merchantReturnUrl`.
 
 ## What this unit deliberately does NOT use

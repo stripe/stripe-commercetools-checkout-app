@@ -29,6 +29,23 @@ jest.mock('stripe', () => ({
   })),
 }));
 
+// A caught error was logged whole, so a Stripe error's PaymentIntent (client_secret
+// included) and its response headers reached the log. Only its scalars may be logged.
+const SECRET = 'pi_synthetic_11111_secret_PLACEHOLDER';
+const leakyError = () =>
+  Object.assign(new Error('webhook endpoint request failed'), {
+    code: 'resource_missing',
+    payment_intent: { id: 'pi_synthetic_11111', client_secret: SECRET },
+    headers: { 'request-id': 'req_synthetic_11111' },
+  });
+const expectScalarsOnlyLogged = () => {
+  const text = JSON.stringify((Logger.log.error as jest.Mock).mock.calls);
+  expect(text).not.toContain(SECRET);
+  expect(text).not.toContain('req_synthetic_11111');
+  expect(text).toContain('webhook endpoint request failed');
+  expect(text).toContain('resource_missing');
+};
+
 describe('Actions test', () => {
   beforeEach(() => {
     jest.setTimeout(10000);
@@ -60,13 +77,14 @@ describe('Actions test', () => {
         retrieve: jest.fn(),
       } as unknown as Stripe.WebhookEndpointsResource;
       jest.spyOn(Stripe.prototype.webhookEndpoints, 'retrieve').mockImplementation(() => {
-        throw new Error('error');
+        throw leakyError();
       });
 
       await Actions.retrieveWebhookEndpoint('we-11111');
 
       expect(Logger.log.info).toHaveBeenCalled();
       expect(Logger.log.error).toHaveBeenCalled();
+      expectScalarsOnlyLogged();
     });
   });
 
@@ -90,13 +108,14 @@ describe('Actions test', () => {
         update: jest.fn(),
       } as unknown as Stripe.WebhookEndpointsResource;
       jest.spyOn(Stripe.prototype.webhookEndpoints, 'update').mockImplementation(() => {
-        throw new Error('error');
+        throw leakyError();
       });
 
       await Actions.updateWebhookEndpoint('we_11111', 'https://myApp.com/stripe/webhooks');
 
       expect(Logger.log.info).toHaveBeenCalled();
       expect(Logger.log.error).toHaveBeenCalled();
+      expectScalarsOnlyLogged();
     });
 
     test('should subscribe to payment_intent.processing for async crypto settlement', async () => {
@@ -119,8 +138,8 @@ describe('Actions test', () => {
 
     // An event with a route handler but no registration is a silent no-op: Stripe simply never
     // delivers it, and nothing in the connector goes red. This connector already carries that
-    // failure shape as a known issue, so the registration is asserted rather than assumed.
-    it('should register the four bank transfer and refund events (SB3-207 task 005)', async () => {
+    // failure shape on record, so the registration is asserted rather than assumed.
+    it('should register the four bank transfer and refund events', async () => {
       Stripe.prototype.webhookEndpoints = {
         update: jest.fn(),
       } as unknown as Stripe.WebhookEndpointsResource;
@@ -190,6 +209,20 @@ describe('Actions test', () => {
 
       expect(Logger.log.info).toHaveBeenCalledWith(`${loggerId} ${startMessage}`);
       expect(fn).toHaveBeenCalled();
+    });
+
+    test('logs only the scalars of a synchronously thrown error, and still rethrows it', async () => {
+      const error = leakyError();
+      const fn = jest.fn(() => {
+        throw error;
+      });
+
+      await expect(
+        Actions.handleRequest({ loggerId: '[TEST_LOGGER_ID]', startMessage: 'Starting test process', fn }),
+      ).rejects.toBe(error);
+
+      expect(Logger.log.error).toHaveBeenCalledWith('[TEST_LOGGER_ID]', expect.anything());
+      expectScalarsOnlyLogged();
     });
 
     /*test('should log error', async () => {

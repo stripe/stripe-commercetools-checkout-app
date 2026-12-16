@@ -207,6 +207,30 @@ const logCustomerCashBalanceTransaction = (event: Stripe.Event): void => {
   log.info('Received customer cash balance transaction', details);
 };
 
+/**
+ * Maps a stripe-node webhook verification error to a fixed reason code, so the route can log why
+ * verification failed without logging the SDK's message — which, for a header-declared `secret=`
+ * mismatch, embeds the length and last four characters of the real signing secret.
+ * Matched on the fixed prefixes stripe-node 23.2.0 throws from stripe/cjs/Webhooks.js; anything else is
+ * `unrecognized` rather than a guess. Exported for tests.
+ */
+export const classifyWebhookVerificationFailure = (err: { message?: unknown }): string => {
+  const message = typeof err.message === 'string' ? err.message : '';
+  const prefixes: Array<[string, string]> = [
+    ['No webhook secret value was provided', 'blank_signing_secret'],
+    ['No webhook payload was provided', 'missing_payload'],
+    ['No stripe-signature header value was provided', 'missing_signature_header'],
+    ['Unable to extract timestamp and signatures from header', 'malformed_signature_header'],
+    ['No signatures found with expected scheme', 'no_v1_signature'],
+    ['Timestamp outside the tolerance zone', 'timestamp_outside_tolerance'],
+    ['Webhook signature verification failed. This request may not have originated', 'signing_secret_mismatch'],
+    ['Webhook signature verification failed.\n\nThe request body', 'raw_body_mismatch'],
+    ['Webhook payload must be provided as a string or a Buffer', 'invalid_payload_type'],
+    ['No signatures found matching the expected signature', 'signature_mismatch'],
+  ];
+  return prefixes.find(([prefix]) => message.startsWith(prefix))?.[1] ?? 'unrecognized';
+};
+
 export const stripeWebhooksRoutes = async (fastify: FastifyInstance, opts: StripeRoutesOptions) => {
   fastify.post<{ Body: string }>(
     '/stripe/webhooks',
@@ -238,32 +262,28 @@ export const stripeWebhooksRoutes = async (fastify: FastifyInstance, opts: Strip
         const err = error as Error & { type?: string };
         // NEVER serialize the error object here. stripe-node's StripeSignatureVerificationError
         // sets `payload` — the full raw request body — and `header` as own enumerable properties
-        // (stripe/cjs/Error.js:157-163), so JSON.stringify(err) wrote the entire webhook body to
-        // the log. For a bank transfer event that is the merchant IBAN/BIC, the unauthenticated
-        // hosted_instructions_url and a live client_secret, landing in a sink that is typically
-        // readable by more people than Merchant Center payment-read users — and bypassing the
-        // redaction choke point in StripeEventConverter entirely. This triggers on legitimate
-        // events, not just attacker probes: a signing-secret rotation or clock skew is enough.
+        // (stripe/cjs/Error.js), so JSON.stringify(err) wrote the entire webhook body to the log. For
+        // a bank transfer event that is the merchant IBAN/BIC, the unauthenticated
+        // hosted_instructions_url and a live client_secret, outside the redaction choke point in
+        // StripeEventConverter. This triggers on legitimate events too: a signing-secret rotation or
+        // clock skew is enough.
         //
-        // `message` is safe and is the diagnostically useful part. stripe-node throws this error
-        // from seven sites (stripe/cjs/Webhooks.js:86,104,113,118,138,147,159), each with a fixed
-        // string; none embeds the payload, and between them they distinguish the causes that
-        // matter: missing signature header, misconfigured signing secret, clock skew, and a raw
-        // body mangled in transit (or a rawBody misconfiguration, at :138).
+        // And NEVER echo or log `err.message` either. Since stripe-node 23.2.0
+        // (absent through 23.1.0), a Stripe-Signature header carrying `secret=` with an asterisk mask makes the SDK build its
+        // message from the REAL signing secret — its length and last four characters
+        // (getMismatchedSecretErrorMessage, stripe/cjs/Webhooks.js). The header is caller-controlled
+        // and this route is unauthenticated, so returning the message made the endpoint an oracle for
+        // the secret. The body is a fixed string, and the log carries a fixed reason code instead of
+        // the message: it keeps what made the message diagnostic (secret mismatch vs clock skew vs a
+        // mangled raw body) and nothing derived from the secret or the payload.
         //
-        // Note the old JSON.stringify(err) did not even log `message`: it is non-enumerable on
-        // Error and stays non-enumerable when StripeError reassigns it. So this narrows what is
-        // logged AND adds the one field that was actually diagnostic.
-        //
-        // `header` is deliberately omitted: it carries the HMAC, and the timestamp that would be
-        // needed to diagnose skew is already conveyed by the "Timestamp outside the tolerance
-        // zone" message. `type` is read rather than `name` because StripeError sets `type` and
-        // never sets `name`, so `name` would report the useless literal "Error".
+        // `type` is read rather than `name` because StripeError sets `type` and never sets `name`.
         log.error('Stripe webhook signature verification failed', {
           errorType: err.type ?? err.name,
-          errorMessage: err.message,
+          reason: classifyWebhookVerificationFailure(err),
+          requestId: request.id,
         });
-        return reply.status(400).send(`Webhook Error: ${err.message}`);
+        return reply.status(400).send('Webhook Error: signature verification failed');
       }
 
       switch (event.type) {
@@ -330,7 +350,7 @@ export const stripeWebhooksRoutes = async (fastify: FastifyInstance, opts: Strip
           // pending and the order already says so.
           //
           // Non-blocking by contract: this method never throws, so it cannot disturb the
-          // ASYNC_PENDING_EVENTS rethrow path below (KI-001).
+          // ASYNC_PENDING_EVENTS rethrow path below.
           await opts.paymentService.reflectOrderPaymentStateBestEffort(event);
 
           if (!isBankTransferNextAction(event.data.object as Stripe.PaymentIntent)) {

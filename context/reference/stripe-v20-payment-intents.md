@@ -2,11 +2,13 @@
 
 ## Version in use
 
-Stripe SDK version used: `stripe@^20.1.0` (`processor/package.json:41`).
+Stripe SDK version used: `stripe@23.2.0`, pinned exactly (`processor/package.json:41`). The sections on v20
+below describe the changes from v17–v19 and still hold for the calls the processor makes.
 
-The client is constructed per call without `apiVersion` (`processor/src/clients/stripe.client.ts:9`),
-so the SDK's default API version applies; `STRIPE_API_VERSION` reaches only `ephemeralKeys.create`
-(`processor/src/services/stripe-payment.service.ts:2962-2964`).
+The client is constructed per call with an explicit `apiVersion: STRIPE_SERVER_API_VERSION`
+(`2026-02-25.clover`, `processor/src/clients/stripe.client.ts:28`), not the SDK's own `2026-11-18.endive`;
+`STRIPE_API_VERSION` reaches only `ephemeralKeys.create`
+(`processor/src/services/stripe-payment.service.ts:3013-3015`).
 
 ### Key Changes in v20 (from v17–v19)
 
@@ -15,7 +17,7 @@ so the SDK's default API version applies; `STRIPE_API_VERSION` reaches only `eph
 - `stripe.paymentIntents.create()` returns `Stripe.PaymentIntent` (typed)
 - `latest_charge` field on PaymentIntent is now a full `Stripe.Charge` object when expanded
 - `stripe.webhooks.constructEventAsync()` available for async webhook validation (this connector
-  uses the synchronous `webhooks.constructEvent`, `processor/src/routes/stripe-payment.route.ts:223`)
+  uses the synchronous `webhooks.constructEvent`, `processor/src/routes/stripe-payment.route.ts`)
 
 ## What this unit uses it for
 
@@ -33,7 +35,7 @@ requires_payment_method → requires_confirmation → requires_action → proces
 The create path reads these statuses on the cart's existing PaymentIntent before creating a new one:
 `requires_payment_method` / `requires_confirmation` / `requires_action` → reuse;
 `succeeded` / `requires_capture` / `processing` → refuse ("a payment is already in progress")
-(`processor/src/services/stripe-payment.service.ts:1281-1295`).
+(`processor/src/services/stripe-payment.service.ts:1312-1326`).
 
 ### Key Parameters Used by This Connector
 
@@ -41,39 +43,39 @@ The create path reads these statuses on the cart's existing PaymentIntent before
 |---|---|---|
 | `amount` | integer (cents) | Payment amount — always integer, never float |
 | `currency` | string (ISO 4217) | Lowercase currency code from CT cart |
-| `capture_method` | `automatic` \| `automatic_async` \| `manual` | Set by `STRIPE_CAPTURE_METHOD` env var, or per cart by `STRIPE_PAYMENT_BEHAVIOR_RULES` (`processor/src/services/stripe-payment.service.ts:778`) |
-| `setup_future_usage` | `on_session` \| `off_session` | Set by `STRIPE_PAYMENT_INTENT_SETUP_FUTURE_USAGE`; forced `off_session` for recurring carts, overridable per cart, stripped under `pi_first`, and sent only when a customer is bound (`processor/src/services/stripe-payment.service.ts:676-742`, `:1464-1468`) |
-| `metadata` | object | Stores CT cart ID, project key, payment ID — `cart_id`, `ct_project_key`, `ct_customer_id` at create (`:1475-1479`); `ct_payment_id` by a separate `paymentIntents.update` (`:1393-1400`). `cart_id` is now also checked at confirm (`:1728-1737`) |
+| `capture_method` | `automatic` \| `automatic_async` \| `manual` | Set by `STRIPE_CAPTURE_METHOD` env var, or per cart by `STRIPE_PAYMENT_BEHAVIOR_RULES` (`processor/src/services/stripe-payment.service.ts:809`) |
+| `setup_future_usage` | `on_session` \| `off_session` | Set by `STRIPE_PAYMENT_INTENT_SETUP_FUTURE_USAGE`; forced `off_session` for recurring carts, overridable per cart, stripped under `pi_first`, and sent only when a customer is bound (`processor/src/services/stripe-payment.service.ts:707-773`, `:1495-1499`) |
+| `metadata` | object | Stores CT cart ID, project key, payment ID — `cart_id`, `ct_project_key`, `ct_customer_id` at create (`:1506-1510`); `ct_payment_id` by a separate `paymentIntents.update` (`:1424-1431`). `cart_id` is now also checked at confirm (`:1759-1768`) |
 | `customer` | string (cus_xxx) | Stripe customer ID for saved payment methods |
 
 ## Calls used
 
 | Call | Where | Why |
 | --- | --- | --- |
-| `paymentIntents.create` | `processor/src/services/stripe-payment.service.ts:875`, `:3317` | checkout PaymentIntent; off-session recurring charge |
-| `paymentIntents.update` | `processor/src/services/stripe-payment.service.ts:1393` | write `metadata.ct_payment_id` |
-| `paymentIntents.retrieve` | `processor/src/services/stripe-payment.service.ts:328`, `:1577`, `:1273`, `:1110` | capture check; confirm gate; reuse check and concurrent-create winner |
-| `paymentIntents.capture` / `.cancel` | `processor/src/services/stripe-payment.service.ts:350`, `:389` | operations |
-| `refunds.create` / `.list` | `processor/src/services/stripe-payment.service.ts:488`, `:2746` | refund; enhanced refund tracking |
-| `balanceTransactions.list` | `processor/src/services/stripe-payment.service.ts:2174` | multicapture amount adjustment |
-| `paymentMethods.retrieve` / `.list` | `processor/src/services/stripe-payment.service.ts:1983`, `:2619`, `:3578`, `:255` | method type, saving, health |
-| `customers.retrieve` / `.search` / `.create` | `processor/src/services/stripe-payment.service.ts:2881`, `:2896`, `:2908` | Stripe customer for a commercetools customer |
-| `customerSessions.create`, `ephemeralKeys.create` | `processor/src/services/stripe-payment.service.ts:2940`, `:2962` | saved methods in the Payment Element |
-| `webhooks.constructEvent` | `processor/src/routes/stripe-payment.route.ts:223` | HMAC verification |
-| `webhookEndpoints.retrieve` / `.update` | `processor/src/connectors/actions.ts:52`, `:64` | post-deploy |
+| `paymentIntents.create` | `processor/src/services/stripe-payment.service.ts:906`, `:3368` | checkout PaymentIntent; off-session recurring charge |
+| `paymentIntents.update` | `processor/src/services/stripe-payment.service.ts:1424` | write `metadata.ct_payment_id` |
+| `paymentIntents.retrieve` | `processor/src/services/stripe-payment.service.ts:347`, `:1608`, `:1304`, `:1141` | capture check; confirm gate; reuse check and concurrent-create winner |
+| `paymentIntents.capture` / `.cancel` | `processor/src/services/stripe-payment.service.ts:369`, `:412` | operations |
+| `refunds.create` / `.list` | `processor/src/services/stripe-payment.service.ts:515`, `:2797` | refund; enhanced refund tracking |
+| `balanceTransactions.list` | `processor/src/services/stripe-payment.service.ts:2205` | multicapture amount adjustment |
+| `paymentMethods.retrieve` / `.list` | `processor/src/services/stripe-payment.service.ts:2014`, `:2670`, `:3629`, `:274` | method type, saving, health |
+| `customers.retrieve` / `.search` / `.create` | `processor/src/services/stripe-payment.service.ts:2932`, `:2947`, `:2959` | Stripe customer for a commercetools customer |
+| `customerSessions.create`, `ephemeralKeys.create` | `processor/src/services/stripe-payment.service.ts:2991`, `:3013` | saved methods in the Payment Element |
+| `webhooks.constructEvent` | `processor/src/routes/stripe-payment.route.ts` | HMAC verification |
+| `webhookEndpoints.retrieve` / `.update` | `processor/src/connectors/actions.ts:53`, `:65` | post-deploy |
 
 ### Webhook Events Handled
 
 The authoritative mapping is `business-rules/webhook-handling.md` and the registered list is
-`processor/src/connectors/actions.ts:65-86`; this table is a summary.
+`processor/src/connectors/actions.ts:66-87`; this table is a summary.
 
 | Event | CT Action |
 |---|---|
 | `payment_intent.succeeded` | Add `CHARGE: SUCCESS` transaction (also triggers `storePaymentMethod`) |
-| `charge.succeeded` | Add `AUTHORIZATION: SUCCESS` transaction (also triggers `storePaymentMethod`) |
+| `charge.succeeded` | `AUTHORIZATION: SUCCESS` (also triggers `storePaymentMethod`) |
 | `payment_intent.canceled` | Add `AUTHORIZATION: FAILURE` + `CANCEL_AUTHORIZATION: SUCCESS` transactions |
 | `payment_intent.payment_failed` | Add `AUTHORIZATION: FAILURE` transaction |
-| `payment_intent.processing` | Async settlement: `AUTHORIZATION: PENDING`, deduped; write failures rethrow so Stripe retries |
+| `payment_intent.processing` | Async settlement: `AUTHORIZATION: PENDING`, deduped |
 | `payment_intent.requires_action` | Routed to `processStripeEvent` **only** when `next_action.type === 'display_bank_transfer_instructions'`, where it writes `AUTHORIZATION: PENDING` for `pi.amount`. Card 3DS, Boleto, ACH microdeposits (`verify_with_microdeposits`) and redirect variants are log-only at the route. The converter has an explicit case |
 | `payment_intent.partially_funded` | Bank transfer arriving in instalments. No CT transaction |
 | `charge.refunded` | Add `REFUND: SUCCESS` + `CHARGE_BACK: SUCCESS` transactions |
@@ -88,27 +90,23 @@ The authoritative mapping is `business-rules/webhook-handling.md` and the regist
 ### Idempotency
 
 Refunds carry the idempotency key `refund-{paymentId}-{amount}`
-(`processor/src/services/stripe-payment.service.ts:494`; `business-rules/refunds-reversals.md` Rule 5),
-recurring charges `charge-{installment}` (`:3306`). The checkout create and the metadata update use
-`crypto.randomUUID()` (`:859`, `:1392`); capture and cancel send none (`:350`, `:389`). Duplicate
-creates are prevented in commercetools (reuse check plus a unique Payment key — `:853-858`).
+(`processor/src/services/stripe-payment.service.ts:521`; `business-rules/refunds-reversals.md` Rule 5),
+recurring charges `charge-{installment}` (`:3357`). The checkout create and the metadata update use
+`crypto.randomUUID()` (`:890`, `:1423`); capture and cancel send none (`:369`, `:412`). Duplicate
+creates are prevented in commercetools (reuse check plus a unique Payment key — `:884-889`).
 
 ### Other constraints
 
-- The partner `appInfo` is fixed in the client (`processor/src/clients/stripe.client.ts:10-15`).
+- The partner `appInfo` is fixed in the client (`processor/src/clients/stripe.client.ts:29-34`).
 - Stripe errors carry `raw` and `payment_intent` as enumerable properties; the code logs scalars for
-  that reason (`processor/src/services/stripe-payment.service.ts:2089-2100`).
+  that reason (`processor/src/services/stripe-payment.service.ts:2120-2131`).
 - Webhook payloads may arrive out of order and be redelivered; see `business-rules/webhook-handling.md`.
 
 ### Apple Pay Domain Verification
 
-Stripe requires a domain association file at:
-```
-/.well-known/apple-developer-merchantid-domain-association
-```
-The processor serves this via `GET /applePayConfig`, returning the configured string verbatim
-(`processor/src/routes/stripe-payment.route.ts:422-425`); `STRIPE_APPLE_PAY_WELL_KNOWN` must hold the
-file's contents (`processor/.env.template:37`).
+The processor serves `GET /applePayConfig`, returning the configured string verbatim
+(`processor/src/routes/stripe-payment.route.ts`); `STRIPE_APPLE_PAY_WELL_KNOWN` must hold the
+domain association file's contents (`processor/.env.template:37`), not a URL.
 
 ## What this unit deliberately does NOT use
 

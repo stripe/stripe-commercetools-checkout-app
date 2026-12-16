@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.5] - 2026-12-16
+
+### Security
+
+- The Stripe Node SDK is upgraded to `23.2.0` and pinned to that exact version; it rejects an empty or whitespace-only webhook signing secret, the processor's Stripe API version stays at `2026-02-25.clover` (now set explicitly), and a failed webhook signature check now answers `Webhook Error: signature verification failed` and logs `errorType`, `requestId` and `reason` instead of `errorMessage`, so update any alert that matched on `errorMessage`.
+- **Enabler dependency updates**: `serve` goes to 14.2.8, which replaces `clipboardy` with `tinyclip` and so removes `cross-spawn` (Windows command injection through `cmd.exe` argument handling) from the enabler's runtime dependencies; its runtime `minimatch` goes to 10.2.6. No configuration or API change.
+- A `Charge/Success` transaction now counts toward an order's `Paid` state, and a pending authorization yields `Pending`, only when its payment was created by an API client (not a customer, anonymous id or associate) and has `interfaceId` set; in split tender, a sibling payment created with a shopper token or without `interfaceId` no longer counts toward coverage, so such an order is left without `paymentState` instead of `Paid`, with no configuration change.
+- Error log lines now carry `errorType`, `errorMessage`, `errorCode` and `errorStatus` (with `errorStack` where the stack is kept, and `paymentId` and `paymentIntentId` on capture, cancel and refund lines) instead of the whole Stripe or commercetools error object, and a processor that fails to start logs the reason through the application logger; a log alert or query that reads a field of the old error object, such as `error.code` or `error.raw`, must move to these fields.
+- Dependency overrides now force `cross-spawn` to `^7.1.2` and `ws` to `^8.23.2` and move the processor's `minimatch` override to `^11.0.10`, so `commercetools connect validate` passes its composition analysis, with no source changes.
+- `semver` is updated to `7.8.6` and `6.3.2` in the processor, order-subscriber and enabler lockfiles.
+
 ## [1.5.4] - 2026-11-30
 
 ### Changed

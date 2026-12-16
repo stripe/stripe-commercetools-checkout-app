@@ -13,7 +13,7 @@ in particular not `futureOrderNumber` — is used as an anchor.
 **Why:** it is the only idempotency anchor (Rules 5 and 6).
 **Invariant:** `handleTransaction` throws `ErrorInvalidOperation` before any lookup when the id fails the
 UUID test.
-**Implementation:** `processor/src/services/stripe-payment.service.ts:3061-3067`
+**Implementation:** `processor/src/services/stripe-payment.service.ts:3112-3118`
 
 ---
 
@@ -22,7 +22,7 @@ UUID test.
 **What:** a recurring charge on a cart without `customerId` is refused.
 **Why:** the saved method is looked up per customer.
 **Invariant:** `handleTransaction` throws when `ctCart.customerId` is falsy.
-**Implementation:** `processor/src/services/stripe-payment.service.ts:3070-3073`
+**Implementation:** `processor/src/services/stripe-payment.service.ts:3121-3124`
 
 ---
 
@@ -32,7 +32,7 @@ UUID test.
 exceed the cart amount.
 **Why:** the caller may not charge more than commercetools says is owed.
 **Invariant:** `resolveRecurringChargeAmount` throws for a currency mismatch or a larger amount.
-**Implementation:** `processor/src/services/stripe-payment.service.ts:3106-3113`
+**Implementation:** `processor/src/services/stripe-payment.service.ts:3157-3164`
 
 ---
 
@@ -40,9 +40,9 @@ exceed the cart amount.
 
 **What:** the charged amount is the cart's payment amount, a positive integer, whatever amount the draft
 requested.
-**Why:** commercetools is the source of truth (`processor/src/services/stripe-payment.service.ts:3097-3100`).
+**Why:** commercetools is the source of truth (`processor/src/services/stripe-payment.service.ts:3148-3151`).
 **Invariant:** `amountPlanned` is built only from `cartAmount` and is rejected unless a positive integer.
-**Implementation:** `processor/src/services/stripe-payment.service.ts:3114-3118`
+**Implementation:** `processor/src/services/stripe-payment.service.ts:3165-3169`
 
 ---
 
@@ -51,9 +51,9 @@ requested.
 **What:** the off-session PaymentIntent is created with the key `charge-{checkoutTransactionItemId}`;
 `draft.idempotencyKey` is ignored.
 **Why:** a retried installment returns the same PaymentIntent instead of charging again, so the caller
-must not be able to vary the key (`processor/src/services/stripe-payment.service.ts:3286-3290`).
+must not be able to vary the key (`processor/src/services/stripe-payment.service.ts:3337-3341`).
 **Invariant:** the only `paymentIntents.create` on the recurring path uses that key.
-**Implementation:** `processor/src/services/stripe-payment.service.ts:3306`, `:3317`
+**Implementation:** `processor/src/services/stripe-payment.service.ts:3357`, `:3368`
 
 ---
 
@@ -67,12 +67,12 @@ re-created. A concurrent duplicate create resolves to the winner — its outcome
 if it is still charging.
 **Why:** commercetools' unique `Payment.key` is the cross-window dedupe; Stripe's key covers only 24 hours.
 The native `checkoutTransactionItemId` field is not queryable as a `where` predicate on the deployed API,
-which is why `key` carries the same value (`processor/src/services/stripe-payment.service.ts:3124-3130`).
+which is why `key` carries the same value (`processor/src/services/stripe-payment.service.ts:3175-3181`).
 **Invariant:** `chargeRecurringPaymentOffSession` is not reached when `hasResolvedRecurringOutcome(existing)`
 is true.
-**Implementation:** `processor/src/services/stripe-payment.service.ts:3146-3157` (dedupe), `:3456-3463`
-(`hasResolvedRecurringOutcome`), `:3192-3209` (stuck-payment reuse), `:3237-3247` and `:3267-3281`
-(duplicate-key winner), `:3477-3483` (`findPaymentByKey`, fails closed on a query error).
+**Implementation:** `processor/src/services/stripe-payment.service.ts:3197-3208` (dedupe), `:3507-3514`
+(`hasResolvedRecurringOutcome`), `:3243-3260` (stuck-payment reuse), `:3288-3298` and `:3318-3332`
+(duplicate-key winner), `:3528-3534` (`findPaymentByKey`, fails closed on a query error).
 
 ---
 
@@ -82,7 +82,7 @@ is true.
 — on the dedupe read, on stuck-payment reuse, and on the duplicate-key winner.
 **Why:** the key is caller-supplied, so it alone does not prove ownership.
 **Invariant:** `assertRecurringPaymentOwnership` throws on a customer mismatch.
-**Implementation:** `processor/src/services/stripe-payment.service.ts:3148-3150`, `:3275`, `:3522-3526`
+**Implementation:** `processor/src/services/stripe-payment.service.ts:3199-3201`, `:3326`, `:3573-3577`
 
 ---
 
@@ -92,10 +92,10 @@ is true.
 `paymentMethodId` alias, no "first saved method" fallback); its token is read from commercetools for the
 cart's customer, and Stripe's `payment_method.customer` must equal that customer's Stripe id.
 **Why:** a caller-supplied `pm_…` or customer id is never forwarded to Stripe
-(`processor/src/services/stripe-payment.service.ts:3528-3538`).
+(`processor/src/services/stripe-payment.service.ts:3579-3589`).
 **Invariant:** the charge is not attempted when `stripePaymentMethod.customer !== stripeCustomerId`.
-**Implementation:** `processor/src/services/stripe-payment.service.ts:3539-3584` (required id `:3550-3556`,
-CT lookup `:3557-3566`, ownership `:3577-3581`)
+**Implementation:** `processor/src/services/stripe-payment.service.ts:3590-3635` (required id `:3601-3607`,
+CT lookup `:3608-3617`, ownership `:3628-3632`)
 
 ---
 
@@ -105,23 +105,19 @@ CT lookup `:3557-3566`, ownership `:3577-3581`)
 `capture_method: 'automatic'` and `automatic_payment_methods.allow_redirects: 'never'`, and stamps
 `ct_payment_id`, `cart_id`, `ct_project_key` and `installment_id` in metadata at creation.
 **Why:** no shopper is present to authenticate or redirect; the stamp lets the immediately-fired
-`succeeded` webhook reconcile (`processor/src/services/stripe-payment.service.ts:3586-3593`). It is a
+`succeeded` webhook reconcile (`processor/src/services/stripe-payment.service.ts:3637-3644`). It is a
 separate builder from the browser checkout's on purpose.
 **Invariant:** `buildOffSessionPaymentIntentCreateParams` returns those four values.
-**Implementation:** `processor/src/services/stripe-payment.service.ts:3594-3618`
+**Implementation:** `processor/src/services/stripe-payment.service.ts:3645-3669`
 
 ---
 
-## Rule 10: A decline is booked once and answered as `Failed`, not as an error
+## Rule 10: A decline is answered as `Failed`, not as an error
 
 **What:** a card error (including `authentication_required`) books `Authorization/Failure` if absent and
 returns 201 with `state: 'Failed'` and code `PaymentRejected`. A returned non-terminal status
-(`requires_action`, `requires_payment_method`) is treated the same way. Non-card errors are surfaced, not
-masked.
-**Why:** a decline is an outcome commercetools must record, not a contract violation; the dedup is
-because a `payment_intent.payment_failed` webhook may write the same transaction.
-**Invariant:** for a Stripe card error, `handleTransaction` resolves (does not throw) and at most one
-`Authorization/Failure` exists afterwards.
-**Implementation:** `processor/src/services/stripe-payment.service.ts:3355-3381` (thrown decline),
-`:3318-3331` (returned non-terminal status), `:3390-3415` (`bookAuthorizationFailureIfAbsent`),
-`:3642-3650` (`isStripeCardError`)
+(`requires_action`, `requires_payment_method`) is treated the same way.
+**Why:** a decline is an outcome commercetools must record, not a contract violation.
+**Implementation:** `processor/src/services/stripe-payment.service.ts:3406-3432` (thrown decline),
+`:3369-3382` (returned non-terminal status), `:3441-3466` (`bookAuthorizationFailureIfAbsent`),
+`:3693-3701` (`isStripeCardError`)
