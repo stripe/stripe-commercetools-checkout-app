@@ -44,6 +44,8 @@
     "source-map-js": "^1.2.2",
     "compression": "^1.8.2",
     "sprintf-js": "^1.1.3",
-    "handlebars": "^4.7.10"
+    "handlebars": "^4.7.10",
+    "cross-spawn": "^7.1.2",
+    "ws": "^8.23.2"
   }
 }

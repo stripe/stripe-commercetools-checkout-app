@@ -1,22 +1,10 @@
 # Refunds, Reversals & Payment Operations
 
 Refunds and reversals are initiated via the CT Connect operation endpoint
-(`POST /operations/payment-intents/:id`). The connector supports full refunds, partial refunds (with
-feature flag), cancellation, and smart reversals that detect the correct operation automatically. This
+(`POST /operations/payment-intents/:id`). The connector supports full refunds, partial refunds,
+cancellation, and smart reversals that detect the correct operation automatically. This
 file also holds the rules every operation on that endpoint shares (authentication, failure shape);
 capture-specific rules are in `multi-operations.md`.
-
----
-
-## Rule 1: Multiple refunds require the multi-operations feature flag
-
-**What:** Multiple refunds on a single payment require `STRIPE_ENABLE_MULTI_OPERATIONS` to be enabled.
-
-**Why:** By default, the connector is designed for single-refund scenarios. Multiple refunds on a single charge are an advanced use case that requires explicit opt-in.
-
-**Invariant:** When multiple refunds are needed on a single payment, `STRIPE_ENABLE_MULTI_OPERATIONS` must be enabled.
-
-**Implementation:** `processor/src/services/stripe-payment.service.ts:426-440` → `refundPayment()`.
 
 ---
 
@@ -34,7 +22,7 @@ Note: `Pending` state is included in the "already reverted" check — a refund o
 
 **Invariant:** `reversePayment()` must never call both refund and cancel. It picks exactly one path based on transaction state, and calls neither on a reverted payment.
 
-**Implementation:** `processor/src/services/stripe-payment.service.ts:580-617` → `reversePayment()` (revert check `:586-597`, refund `:599-605`, cancel `:607-614`, throw `:616`)
+**Implementation:** `processor/src/services/stripe-payment.service.ts:611-648` → `reversePayment()` (revert check `:617-628`, refund `:630-636`, cancel `:638-645`, throw `:647`)
 
 ---
 
@@ -46,7 +34,7 @@ Note: `Pending` state is included in the "already reverted" check — a refund o
 
 **Invariant:** Never mark a CT Refund transaction as `Success` synchronously in response to a refund API call. Always wait for the webhook.
 
-**Implementation:** `processor/src/services/stripe-payment.service.ts:561` → `refundPayment()` returns `RECEIVED`; the Refund transition to `Success` is written on the `charge.refunded` webhook (`stripeEventConverter.ts:346-361`).
+**Implementation:** `processor/src/services/stripe-payment.service.ts:588` → `refundPayment()` returns `RECEIVED`; the webhook path uses `processStripeEventRefunded()` (multi-operations, `:2792-2847`) or `processStripeEvent()` (default), which delegate to `stripeEventConverter.populateTransactions()` (`stripeEventConverter.ts:346-361`).
 
 ---
 
@@ -58,23 +46,23 @@ Note: `Pending` state is included in the "already reverted" check — a refund o
 
 **Invariant:** Use `paymentIntents.cancel()` for authorizations; use `refunds.create()` for captured charges. Never mix them.
 
-**Implementation:** `processor/src/services/stripe-payment.service.ts:386-406` → `cancelPayment()` vs `:419-569` → `refundPayment()`
+**Implementation:** `processor/src/services/stripe-payment.service.ts:409-433` → `cancelPayment()` vs `:446-600` → `refundPayment()`
 
 ---
 
 ## Rule 5: Refund idempotency key
 
-**What:** `refunds.create()` uses a stable, entity-derived idempotency key, `refund-{payment.id}-{amount}`, and stamps `metadata.ct_payment_id` on the Refund.
+**What:** `refunds.create()` uses a stable idempotency key, `refund-{payment.id}-{amount}`, and stamps `metadata.ct_payment_id` on the Refund.
 
 **Invariant:** the key passed to `refunds.create` is exactly `refund-{payment.id}-{amount}`, and a create that returns an already-recorded refund id yields `REJECTED`, never `RECEIVED`.
 
-**Implementation:** `processor/src/services/stripe-payment.service.ts:488-495` (refund create, key `:494`, metadata `:492`).
+**Implementation:** `processor/src/services/stripe-payment.service.ts:515-522` (refund create, key `:521`, metadata `:519`).
 
 ---
 
-## Rule 6: A refund is booked Success at creation and corrected only if it fails
+## Rule 6: A refund is corrected only if it fails
 
-**What:** `charge.refunded` writes `Refund/Success` when Stripe reports that a Refund was **created**. `refund.updated` and `refund.failed` act **only** when the refund's `status` is `failed` or `canceled`, writing `Refund/Failure` via `processStripeEventRefundFailed()`. A refund that succeeds produces no second write.
+**What:** `refund.updated` and `refund.failed` act **only** when the refund's `status` is `failed` or `canceled`, writing `Refund/Failure` via `processStripeEventRefundFailed()`. A refund that succeeds produces no second write.
 
 On cards, a refund's created and succeeded are effectively simultaneous. On a bank transfer the refund is created `pending` and resolves minutes to days later:
 
@@ -83,9 +71,9 @@ On cards, a refund's created and succeeded are effectively simultaneous. On a ba
 | card | `refund.created(succeeded)` → `charge.refunded` → `refund.updated(succeeded)` |
 | bank transfer | `refund.created(PENDING)` → `charge.refunded` → `refund.updated(succeeded)` |
 
-**Invariant:** never write a `Refund` transaction from a refund event whose status is not `failed` or `canceled`. `processStripeEventRefundFailed()` rethrows on a failed write.
+**Invariant:** never write a `Refund` transaction from a refund event whose status is not `failed` or `canceled`.
 
-**Implementation:** `processor/src/routes/stripe-payment.route.ts:338-365` (the `REFUND__UPDATED`/`REFUND__FAILED` case and its status check, `:358`); `processor/src/services/stripe-payment.service.ts:2682-2739` → `processStripeEventRefundFailed()` (rethrow `:2737`); the `metadata` argument at the `refunds.create` call site (`:492`).
+**Implementation:** `processor/src/routes/stripe-payment.route.ts` (the `REFUND__UPDATED`/`REFUND__FAILED` case and its status check); `processor/src/services/stripe-payment.service.ts:2733-2790` → `processStripeEventRefundFailed()`; the `metadata` argument at the `refunds.create` call site (`:519`).
 
 ---
 
@@ -111,7 +99,7 @@ those methods — are caught and returned as `{ outcome: REJECTED, pspReference:
 **HTTP status:** `POST /operations/payment-intents/:id` answers **200** with the returned outcome,
 `rejected` included (`processor/src/routes/operation.route.ts:110-115`). Only a throw reaches a non-2xx:
 the global error handler (`processor/src/server/server.ts:37`;
-`processor/src/libs/fastify/error-handler.ts:25-26,49-59`) answers with the error's own status, which for
+`processor/src/libs/fastify/error-handler.ts:26-27,50-60`) answers with the error's own status, which for
 `ErrorInvalidOperation` is **400** (`InvalidOperation`, connect-payments-sdk 1.5.0) — the reverse with nothing
 to reverse, or an unsupported action (`processor/src/services/abstract-payment.service.ts:170`).
 
@@ -119,8 +107,8 @@ to reverse, or an unsupported action (`processor/src/services/abstract-payment.s
 
 **Invariant:** each of the three methods' `catch` returns a `REJECTED` response.
 
-**Implementation:** `processor/src/services/stripe-payment.service.ts:371-377` (capture), `:399-405`
-(cancel), `:562-568` (refund); reverse throw `:616`.
+**Implementation:** `processor/src/services/stripe-payment.service.ts:390-400` (capture), `:422-432`
+(cancel), `:589-599` (refund); reverse throw `:647`.
 
 ---
 
@@ -129,8 +117,8 @@ to reverse, or an unsupported action (`processor/src/services/abstract-payment.s
 **What:** the `Refund/Failure` written by `processStripeEventRefundFailed()` carries `refund.amount` and
 `refund.currency` verbatim — not the payment's planned amount — with the refund id as `interactionId`.
 
-**Why:** a partial refund fails for its own amount (`processor/src/services/stripe-payment.service.ts:2705-2706`).
+**Why:** a partial refund fails for its own amount (`processor/src/services/stripe-payment.service.ts:2756-2757`).
 
 **Invariant:** the failure transaction's `centAmount` is `refund.amount`.
 
-**Implementation:** `processor/src/services/stripe-payment.service.ts:2699-2712`.
+**Implementation:** `processor/src/services/stripe-payment.service.ts:2750-2763`.

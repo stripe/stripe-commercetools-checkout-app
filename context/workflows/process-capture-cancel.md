@@ -11,21 +11,21 @@ Refund and reverse are in `process-refund-reversal.md`.
 
 1. OAuth2 authentication and authority `manage_project` / `manage_checkout_payment_intents`; body is one action (`maxItems: 1`); `capturePayment` requires `amount` — `processor/src/routes/operation.route.ts:86-117`; `processor/src/dtos/operations/payment-intents.dto.ts:8-16,28-33,57-70`; prefix `/operations` — `processor/src/server/plugins/operation.plugin.ts:8-9`
 2. `modifyPayment` reads the CT Payment (`getPayment`) and dispatches the first action — `processor/src/services/abstract-payment.service.ts:137-173`
-3. **Capture:** retrieves the PI from Stripe; requires `amountPlanned.centAmount`; `isPartialCapture = pi.amount_received + amount < amountPlanned` — `processor/src/services/stripe-payment.service.ts:323-335`
-4. A partial capture without `STRIPE_ENABLE_MULTI_OPERATIONS` throws inside the `try` (→ `rejected`, see Error Paths) — `processor/src/services/stripe-payment.service.ts:337-348`
-5. `paymentIntents.capture(piId, { amount_to_capture: amount, final_capture: false only when partial and multi-ops })` — `processor/src/services/stripe-payment.service.ts:350-356`
-6. Returns `{ outcome: approved, pspReference: pi.id }` — `processor/src/services/stripe-payment.service.ts:358-370`
-7. **Cancel:** `paymentIntents.cancel(piId)`; returns `approved` — `processor/src/services/stripe-payment.service.ts:386-398`
+3. **Capture:** retrieves the PI from Stripe; requires `amountPlanned.centAmount`; `isPartialCapture = pi.amount_received + amount < amountPlanned` — `processor/src/services/stripe-payment.service.ts:342-354`
+4. A partial capture without `STRIPE_ENABLE_MULTI_OPERATIONS` throws inside the `try` (→ `rejected`, see Error Paths) — `processor/src/services/stripe-payment.service.ts:356-367`
+5. `paymentIntents.capture(piId, { amount_to_capture: amount, final_capture: false only when partial and multi-ops })` — `processor/src/services/stripe-payment.service.ts:369-375`
+6. Returns `{ outcome: approved, pspReference: pi.id }` — `processor/src/services/stripe-payment.service.ts:377-389`
+7. **Cancel:** `paymentIntents.cancel(piId)`; returns `approved` — `processor/src/services/stripe-payment.service.ts:409-421`
 8. Later, the webhook writes the transaction: `payment_intent.succeeded` → `Charge/Success` (and `charge.updated` for incremental captures with multi-ops); `payment_intent.canceled` → `Authorization/Failure` + `CancelAuthorization/Success` — see `process-webhook.md`
 
 ## Error Paths
 
 | Condition | Behavior | File |
 |---|---|---|
-| Partial capture with multi-ops disabled | error logged, **`{ outcome: rejected, pspReference: interfaceId }` with HTTP 200** — not a 400; CT unchanged | `processor/src/services/stripe-payment.service.ts:338-348,371-377` |
-| `amountPlanned.centAmount` not set | throws inside `try` → `rejected` | `processor/src/services/stripe-payment.service.ts:330-332` |
-| Stripe capture fails (PI already captured/canceled, amount too high) | caught, logged, `rejected` | `processor/src/services/stripe-payment.service.ts:371-377` |
-| Stripe cancel fails (PI already canceled or succeeded) | caught, logged, `rejected` | `processor/src/services/stripe-payment.service.ts:399-405` |
+| Partial capture with multi-ops disabled | error logged, **`{ outcome: rejected, pspReference: interfaceId }` with HTTP 200** — not a 400; CT unchanged | `processor/src/services/stripe-payment.service.ts:357-367,390-400` |
+| `amountPlanned.centAmount` not set | throws inside `try` → `rejected` | `processor/src/services/stripe-payment.service.ts:349-351` |
+| Stripe capture fails (PI already captured/canceled, amount too high) | caught, logged as scalars only (type, message, code, status, payment and PaymentIntent ids — never the error object), `rejected` | `processor/src/services/stripe-payment.service.ts:390-400` |
+| Stripe cancel fails (PI already canceled or succeeded) | caught, logged as scalars only (same fields), `rejected` | `processor/src/services/stripe-payment.service.ts:422-432` |
 | Body missing `amount` on capture, or more than one action | rejected by the route schema | `processor/src/dtos/operations/payment-intents.dto.ts:8-16,57-70` |
 | Unknown action | `ErrorInvalidOperation('Operation not supported.')` | `processor/src/services/abstract-payment.service.ts:169-171` |
 
@@ -35,7 +35,7 @@ Refund and reverse are in `process-refund-reversal.md`.
 
 - `STRIPE_CAPTURE_METHOD=manual` must be configured (or a behavior rule's `captureMethod` for the cart's market)
 - CT Payment should have an AUTHORIZATION transaction in SUCCESS state — Stripe enforces this through the PI status (`requires_capture`)
-- For partial capture: `STRIPE_ENABLE_MULTI_OPERATIONS=true` must be configured, and the Stripe account must support multicapture (the PI is created with `request_multicapture: 'if_available'` only under multi-ops — `processor/src/services/stripe-payment.service.ts:1481-1486`)
+- For partial capture: `STRIPE_ENABLE_MULTI_OPERATIONS=true` must be configured, and the Stripe account must support multicapture (the PI is created with `request_multicapture: 'if_available'` only under multi-ops — `processor/src/services/stripe-payment.service.ts:1512-1517`)
 
 ### Capture flow
 

@@ -168,6 +168,18 @@ const expectNoSecrets = (text: string) => {
   expect(text).not.toContain('req_leak_11111');
 };
 
+/**
+ * The connector binding a sibling connector's payment carries, as commercetools returns it:
+ * created by that connector's own API client (no `customer`/`anonymousId` in `createdBy`) and
+ * stamped with its PSP reference in `interfaceId`. Split-tender fixtures use it; the `/me` shape is the
+ * contrast.
+ */
+const BOUND_SIBLING = {
+  createdBy: { clientId: 'gift-card-connector', isPlatformClient: false },
+  interfaceId: 'gc_txn_42',
+  paymentMethodInfo: { paymentInterface: 'some-gift-card-psp', method: 'giftcard' },
+};
+
 describe('stripe-payment.service', () => {
   const opts: StripePaymentServiceOptions = {
     ctCartService: paymentSDK.ctCartService,
@@ -731,9 +743,13 @@ describe('stripe-payment.service', () => {
       const outcome = await stripePaymentService.updatePaymentIntentStripeSuccessful('paymentId', 'paymentReference');
 
       expect(outcome).toBe(PaymentModificationStatus.PENDING);
+      // pspReference = the PaymentIntent is what makes the SDK stamp Payment.interfaceId in this same
+      // update — the order-subscriber derives Pending only from payments carrying that binding.
+      // Dropping it would leave every async-rail order without Pending.
       expect(updatePaymentMock).toHaveBeenCalledWith(
         expect.objectContaining({
-          transaction: expect.objectContaining({ type: 'Authorization', state: 'Pending' }),
+          pspReference: 'paymentId',
+          transaction: expect.objectContaining({ type: 'Authorization', state: 'Pending', interactionId: 'paymentId' }),
         }),
       );
     });
@@ -770,7 +786,7 @@ describe('stripe-payment.service', () => {
     });
 
     // -----------------------------------------------------------------------
-    // requires_action at the synchronous gate — SB3-207 task 026
+    // requires_action at the synchronous gate
     //
     // `requires_action` is NOT in the flat allowlist and must not be. It is admitted only when the
     // next_action carries bank transfer instructions; for every other variant the buyer completed
@@ -814,10 +830,13 @@ describe('stripe-payment.service', () => {
       expect(outcome).toBe(PaymentModificationStatus.PENDING);
       expect(updatePaymentMock).toHaveBeenCalledWith(
         expect.objectContaining({
+          // The binding the order-subscriber needs to derive Pending: pspReference = the PI.
+          pspReference: 'paymentId',
           transaction: expect.objectContaining({
             type: 'Authorization',
             state: 'Pending',
             amount: mockGetPaymentResult.amountPlanned,
+            interactionId: 'paymentId',
           }),
         }),
       );
@@ -922,7 +941,7 @@ describe('stripe-payment.service', () => {
     });
 
     // -----------------------------------------------------------------------
-    // Payment↔Cart binding — cross-cart binding exploit (fix/checkout-XX)
+    // Payment↔Cart binding — a payment is confirmed only from the cart it belongs to
     //
     // A shopper can create a PaymentIntent + Payment on one cart and re-point that Payment at another
     // cart via /me/carts before confirming. The confirm is authorized against the SESSION cart, so if
@@ -987,12 +1006,12 @@ describe('stripe-payment.service', () => {
 
     // -----------------------------------------------------------------------
     // P2 — Payment↔ORIGIN-cart binding (metadata.cart_id). The pre-retrieve cartReferencesPayment
-    // check only proves the SESSION cart references the payment; it does NOT catch the attacker who
+    // check only proves the SESSION cart references the payment; it does NOT cover a request that
     // confirms from the DESTINATION cart's session (Cart B, which legitimately references P after the
     // re-point). metadata.cart_id, stamped at creation = the ORIGIN cart, is the robust anchor.
     // -----------------------------------------------------------------------
 
-    // ***** RELEASE GATE — the P2 exploit *****
+    // ***** RELEASE GATE — P2, confirm from another cart *****
     test('RELEASE GATE: confirm from a different cart than the PI origin cart -> throws (metadata.cart_id)', async () => {
       // Cart B (the destination) legitimately references P, so the pre-retrieve binding passes...
       const cartB = {
@@ -1087,7 +1106,7 @@ describe('stripe-payment.service', () => {
       expect(addPaymentMock).toHaveBeenCalled();
     });
 
-    // SB3-231 — a repeated GET /payments on a cart that already has an active payment must reuse it,
+    // A repeated GET /payments on a cart that already has an active payment must reuse it,
     // not create a second PaymentIntent + Payment (which is the double-charge the duplicate express
     // confirm caused in production). These three tests cover: reuse on a full match, NO reuse when the
     // PI config drifts, and NO reuse (fresh create) when the PI is no longer in a reusable status.
@@ -1243,7 +1262,7 @@ describe('stripe-payment.service', () => {
       expect(createMock).not.toHaveBeenCalled();
     });
 
-    // SB3-231 review #1 — the P&M window: a PI already settled/in-progress while the CT Authorization is
+    // The P&M window: a PI already settled/in-progress while the CT Authorization is
     // still Initial must be rejected, not duplicated.
     test('rejects (no 2nd PI) when an attached PI is already settled but the CT Authorization is Initial', async () => {
       setupSB3231Config();
@@ -1264,7 +1283,7 @@ describe('stripe-payment.service', () => {
       expect(createMock).not.toHaveBeenCalled();
     });
 
-    // SB3-231 review #2 — reuse must match the configuration the create path would apply; an
+    // Reuse must match the configuration the create path would apply; an
     // express-without-customer PI (no customer/shipping) must NOT be handed to a drop-in call.
     test('does NOT reuse an express-without-customer PI for a drop-in call — creates fresh', async () => {
       setupSB3231Config();
@@ -1293,7 +1312,7 @@ describe('stripe-payment.service', () => {
       expect(createMock).toHaveBeenCalled();
     });
 
-    // SB3-231 review #3 — concurrent-create race bounded by the unique Payment.key: the loser gets
+    // Concurrent-create race bounded by the unique Payment.key: the loser gets
     // DuplicateField and reuses the winner, so the cart ends up with ONE Payment (not the SDK 409 claim).
     test('concurrent create race: DuplicateField on the cart key reuses the winner (one Payment)', async () => {
       setupSB3231Config();
@@ -1830,7 +1849,7 @@ describe('stripe-payment.service', () => {
     });
 
     // -----------------------------------------------------------------------
-    // Foreign PaymentIntents — SB3-207 task 025
+    // Foreign PaymentIntents
     //
     // An intent this connector did not create reaches the webhook with no ct_payment_id. Before
     // the guard, getPayment({ id: undefined }) threw and the ASYNC_PENDING_EVENTS re-throw turned
@@ -1879,7 +1898,7 @@ describe('stripe-payment.service', () => {
     });
 
     // -----------------------------------------------------------------------
-    // Bank transfer async settlement — SB3-207 task 005
+    // Bank transfer async settlement
     //
     // These deliberately use the REAL converter rather than mocking it. Mocking convert() would
     // make the amount a value the test itself supplies, which is exactly the assertion that has to
@@ -2979,7 +2998,7 @@ describe('stripe-payment.service', () => {
     });
   });
 
-  describe('method refundPayment — metadata and idempotency (SB3-207 task 006)', () => {
+  describe('method refundPayment — metadata and idempotency', () => {
     const paymentWith = (transactions: unknown[]) =>
       ({ ...mockGetPaymentResult, id: 'ct_payment_1', interfaceId: 'pi_11111', transactions }) as never;
 
@@ -3945,7 +3964,7 @@ describe('stripe-payment.service', () => {
       expect(Logger.log.error).toHaveBeenCalledWith(
         'Error storing payment method in commercetools',
         expect.objectContaining({
-          error,
+          errorMessage: 'Stripe API error',
           eventId: 'evt_test_123',
         }),
       );
@@ -4146,7 +4165,7 @@ describe('stripe-payment.service', () => {
    *
    * WHAT THIS SUITE IS SHAPED TO CATCH, because the shape is not accidental. Task A shipped a
    * validation suite that asserted only what was REJECTED, and it could not detect OVER-rejection:
-   * valid merchant values were being silently dropped and the connector fell through to the flat env
+   * valid merchant values were being discarded and the connector fell through to the flat env
    * var, which can be the opposite of what the merchant configured. So every VALID path here gets a
    * positive case — both trusted discriminators, and every one of the four IBAN countries — not just
    * the guards.
@@ -4683,10 +4702,207 @@ describe('stripe-payment.service', () => {
       expect(text).toContain('Error');
       expect(text).toContain(mockEvent.id);
     });
+
+    // A failed capture, cancel or refund logged the whole Stripe error, so a cancel on a
+    // confirmed PaymentIntent wrote that PaymentIntent, client_secret included, into the log. Each
+    // catch must still answer REJECTED whatever is thrown (refunds-reversals Rule 8).
+    type ModifyFn = (r: unknown) => Promise<{ outcome: string; pspReference: string }>;
+    const modifyRequest = () => ({
+      payment: mockGetPaymentResult,
+      amount: { centAmount: mockGetPaymentResult.amountPlanned.centAmount, currencyCode: 'USD' },
+    });
+    const failStripeModifications = (thrown: unknown) =>
+      jest.spyOn(StripeClient, 'stripeApi').mockReturnValue({
+        paymentIntents: {
+          retrieve: jest.fn<() => Promise<unknown>>().mockResolvedValue(mockStripeRetrievePaymentResult),
+          capture: jest.fn<() => Promise<unknown>>().mockRejectedValue(thrown),
+          cancel: jest.fn<() => Promise<unknown>>().mockRejectedValue(thrown),
+        },
+        refunds: { create: jest.fn<() => Promise<unknown>>().mockRejectedValue(thrown) },
+      } as unknown as Stripe);
+    const modificationCases = [
+      ['capturePayment', 'Error capturing payment in Stripe'],
+      ['cancelPayment', 'Error canceling payment in Stripe'],
+      ['refundPayment', 'Error refunding payment in Stripe'],
+    ];
+
+    test.each(modificationCases)('%s logs scalars only and still answers rejected', async (method, message) => {
+      failStripeModifications(makeLeakyStripeError('This PaymentIntent could not be modified'));
+
+      const result = await (stripePaymentService as unknown as Record<string, ModifyFn>)[method](modifyRequest());
+
+      expect(result.outcome).toBe('rejected');
+      expect(result.pspReference).toBe(mockGetPaymentResult.interfaceId);
+      const text = loggedText(Logger.log.error);
+      expectNoSecrets(text);
+      expect(text).toContain(message);
+      expect(text).toContain('This PaymentIntent could not be modified');
+      expect(text).toContain('resource_missing');
+      expect(text).toContain(mockGetPaymentResult.id);
+      expect(text).toContain(mockGetPaymentResult.interfaceId);
+    });
+
+    test.each(modificationCases)('%s still answers rejected when undefined is thrown', async (method, message) => {
+      failStripeModifications(undefined);
+
+      const result = await (stripePaymentService as unknown as Record<string, ModifyFn>)[method](modifyRequest());
+
+      expect(result.outcome).toBe('rejected');
+      expect(result.pspReference).toBe(mockGetPaymentResult.interfaceId);
+      expect(Logger.log.error).toHaveBeenCalledWith(message, expect.objectContaining({ errorMessage: 'undefined' }));
+    });
+
+    test('updatePaymentIntentStripeSuccessful logs scalars only when the retrieve fails, and still throws', async () => {
+      jest.spyOn(DefaultCartService.prototype, 'getCart').mockReturnValue(
+        Promise.resolve({
+          ...mockGetCartResult(),
+          paymentInfo: { payments: [{ id: 'paymentReference', typeId: 'payment' as const }] },
+        }),
+      );
+      jest.spyOn(DefaultPaymentService.prototype, 'getPayment').mockReturnValue(Promise.resolve(mockGetPaymentResult));
+      jest.spyOn(StripeClient, 'stripeApi').mockReturnValue({
+        paymentIntents: {
+          retrieve: jest.fn<() => Promise<unknown>>().mockRejectedValue(makeLeakyStripeError('No such payment_intent')),
+        },
+      } as unknown as Stripe);
+
+      await expect(
+        stripePaymentService.updatePaymentIntentStripeSuccessful('pi_bt_11111', 'paymentReference'),
+      ).rejects.toThrow('Invalid PaymentIntent: could not retrieve from Stripe');
+
+      const text = loggedText(Logger.log.warn);
+      expectNoSecrets(text);
+      expect(text).toContain('No such payment_intent');
+      expect(text).toContain('resource_missing');
+    });
+
+    test('the pending-authorization transition logs scalars only and stays non-blocking', async () => {
+      jest.spyOn(StripeEventConverter.prototype, 'convert').mockReturnValue({
+        id: 'paymentId',
+        pspReference: 'paymentIntentId',
+        paymentMethod: 'payment',
+        transactions: [
+          {
+            type: PaymentTransactions.CHARGE,
+            state: PaymentStatus.SUCCESS,
+            amount: { centAmount: 13200, currencyCode: 'USD' },
+          },
+        ],
+      });
+      jest.spyOn(DefaultPaymentService.prototype, 'getPayment').mockReturnValue(Promise.resolve(mockGetPaymentResult));
+      jest.spyOn(DefaultPaymentService.prototype, 'hasTransactionInState').mockReturnValue(true);
+      // 1st call (main Charge write) succeeds; 2nd call (the transition) throws.
+      jest
+        .spyOn(DefaultPaymentService.prototype, 'updatePayment')
+        .mockReturnValueOnce(Promise.resolve(mockGetPaymentResult))
+        .mockImplementationOnce(() => {
+          throw makeLeakyStripeError('ConcurrentModification');
+        });
+
+      await expect(
+        stripePaymentService.processStripeEvent(mockEvent__paymentIntent_succeeded_captureMethodManual),
+      ).resolves.toBeUndefined();
+
+      const text = loggedText(Logger.log.warn);
+      expectNoSecrets(text);
+      expect(text).toContain('Could not transition pending authorization to Success');
+      expect(text).toContain('ConcurrentModification');
+      expect(text).toContain('resource_missing');
+    });
+
+    test('storePaymentMethod logs scalars only and still returns without throwing', async () => {
+      const mockEvent = {
+        id: 'evt_test_123',
+        type: 'payment_intent.succeeded',
+        data: {
+          object: {
+            payment_method: 'pm_test_123',
+            metadata: { ct_customer_id: 'customer_123', ct_payment_id: 'payment_123' },
+          },
+        },
+      } as unknown as Stripe.Event;
+      jest.spyOn(StripeClient, 'stripeApi').mockReturnValue({
+        paymentMethods: {
+          retrieve: jest
+            .fn<() => Promise<Stripe.PaymentMethod>>()
+            .mockRejectedValue(makeLeakyStripeError('No such PaymentMethod')),
+        },
+      } as unknown as Stripe);
+
+      await expect(stripePaymentService.storePaymentMethod(mockEvent)).resolves.toBeUndefined();
+
+      const text = loggedText(Logger.log.error);
+      expectNoSecrets(text);
+      expect(text).toContain('Error storing payment method in commercetools');
+      expect(text).toContain('No such PaymentMethod');
+      expect(text).toContain('resource_missing');
+      expect(text).toContain('evt_test_123');
+    });
+
+    test('validateStripeCustomerId logs scalars only and still answers false', async () => {
+      Stripe.prototype.customers = {
+        retrieve: jest.fn(),
+      } as unknown as Stripe.CustomersResource;
+      jest
+        .spyOn(Stripe.prototype.customers, 'retrieve')
+        .mockReturnValue(Promise.reject(makeLeakyStripeError('No such customer')));
+
+      const result = await stripePaymentService.validateStripeCustomerId(mockStripeCustomerId, mockCtCustomerId);
+
+      expect(result).toBe(false);
+      const text = loggedText(Logger.log.warn);
+      expectNoSecrets(text);
+      expect(text).toContain('Error validating Stripe customer ID');
+      expect(text).toContain('No such customer');
+      expect(text).toContain('resource_missing');
+    });
+
+    test('findStripeCustomer logs scalars only and still answers undefined', async () => {
+      Stripe.prototype.customers = {
+        search: jest.fn(),
+      } as unknown as Stripe.CustomersResource;
+      jest
+        .spyOn(Stripe.prototype.customers, 'search')
+        .mockReturnValue(
+          Promise.reject(makeLeakyStripeError('Search failed')) as Stripe.ApiSearchResultPromise<Stripe.Customer>,
+        );
+
+      const result = await stripePaymentService.findStripeCustomer(mockCtCustomerId);
+
+      expect(result).toBeUndefined();
+      const text = loggedText(Logger.log.warn);
+      expectNoSecrets(text);
+      expect(text).toContain(mockCtCustomerId);
+      expect(text).toContain('Search failed');
+      expect(text).toContain('resource_missing');
+    });
+
+    test('getCtCustomer logs scalars only and still answers undefined', async () => {
+      const executeMock = jest
+        .fn<() => Promise<ClientResponse<Customer>>>()
+        .mockRejectedValue(makeLeakyStripeError('Customer lookup failed'));
+      const client = paymentSDK.ctAPI.client;
+      client.customers = jest.fn(() => ({
+        withId: jest.fn(() => ({
+          get: jest.fn(() => ({
+            execute: executeMock,
+          })),
+        })),
+      })) as never;
+
+      const result = await stripePaymentService.getCtCustomer(mockCtCustomerId);
+
+      expect(result).toBeUndefined();
+      const text = loggedText(Logger.log.warn);
+      expectNoSecrets(text);
+      expect(text).toContain(`Customer not found ${mockCtCustomerId}`);
+      expect(text).toContain('Customer lookup failed');
+      expect(text).toContain('resource_missing');
+    });
   });
 
   // =========================================================================
-  // reflectOrderPaymentStateBestEffort — Order.paymentState (task 028, ADR-009)
+  // reflectOrderPaymentStateBestEffort — Order.paymentState
   //
   // The SECOND state axis. commercetools Checkout creates the order without a paymentState and
   // never revisits it; commercetools never derives that field from Payment transactions. These
@@ -5068,7 +5284,7 @@ describe('stripe-payment.service', () => {
     });
 
     // =========================================================================
-    // Coverage guard — the cross-cart binding exploit (fix/checkout-XX), ASYNC RAIL.
+    // Coverage guard — a payment re-pointed across carts, ASYNC RAIL.
     //
     // A Payment created on a cheap cart, re-pointed at an expensive order before settlement, settles
     // for the cheap amount. On the async rail the settling Charge/Success is written by
@@ -5078,7 +5294,7 @@ describe('stripe-payment.service', () => {
     // best-effort: undercoverage SKIPS the write and warns, never throws.
     // =========================================================================
 
-    // ***** RELEASE GATE — the exploit itself *****
+    // ***** RELEASE GATE — the re-pointed undercovering settlement *****
     // amount_received $5.00 (500 mxn) on an order whose gross is 132.00 MXN. Before the guard this
     // stamped the order Paid; it must now SKIP the write and warn.
     test('RELEASE GATE: does NOT write Paid when the settled amount_received undercovers the order gross total', async () => {
@@ -5192,9 +5408,11 @@ describe('stripe-payment.service', () => {
           },
         }),
       );
-      // Only the sibling is fetched; it carries a Charge/Success of 3200 MXN.
+      // Only the sibling is fetched; it carries a Charge/Success of 3200 MXN, and the connector binding a
+      // sibling connector's payment has: created by its own API client, with its PSP reference.
       const getPayment = jest.spyOn(DefaultPaymentService.prototype, 'getPayment').mockResolvedValue({
         ...mockGetPaymentResult,
+        ...BOUND_SIBLING,
         transactions: [
           {
             type: 'Charge',
@@ -5217,7 +5435,127 @@ describe('stripe-payment.service', () => {
       expect(getPayment).toHaveBeenCalledWith({ id: 'sibling-pay' });
     });
 
-    // ...and the exploit stays closed under split-tender coverage: amount_received + every real
+    // ***** RELEASE GATE — the sibling sink on the async rail *****
+    // Our real small settlement + a payment the shopper made through /me (createdBy carries the
+    // customer, no interfaceId) claiming the rest with a Charge/Success. It must not count, and the
+    // ignored settlement is flagged at WARN.
+    test('a /me sibling Charge/Success does not count toward coverage -> no Paid', async () => {
+      jest.spyOn(DefaultOrderService.prototype, 'getOrderByPaymentId').mockResolvedValue(
+        anOrder(OrderPaymentState.PENDING, {
+          paymentInfo: {
+            payments: [
+              { id: 'pi_11111', typeId: 'payment' },
+              { id: 'forged-pay', typeId: 'payment' },
+            ],
+          },
+        }),
+      );
+      const { interfaceId: _dropped, ...withoutInterfaceId } = mockGetPaymentResult;
+      jest.spyOn(DefaultPaymentService.prototype, 'getPayment').mockResolvedValue({
+        ...withoutInterfaceId,
+        id: 'forged-pay',
+        createdBy: {
+          clientId: 'storefront-client',
+          isPlatformClient: false,
+          customer: { typeId: 'customer', id: 'bd557134-f4df-4bed-9ebf-473087376072' },
+        },
+        paymentMethodInfo: { paymentInterface: 'checkout-stripe', method: 'card' },
+        transactions: [
+          {
+            type: 'Charge',
+            state: 'Success',
+            amount: { type: 'centPrecision', centAmount: 3200, currencyCode: 'MXN', fractionDigits: 2 },
+          },
+        ],
+      } as unknown as typeof mockGetPaymentResult);
+      const post = arrangeOrderWrite();
+
+      // 10000 + (forged 3200, ignored) < 13200.
+      await stripePaymentService.reflectOrderPaymentStateBestEffort(succeededEvent(10000, 'mxn'));
+
+      expect(post).not.toHaveBeenCalled();
+      expect(Logger.log.warn).toHaveBeenCalledWith(
+        'Charge/Success ignored: its payment does not carry the connector binding',
+        expect.objectContaining({ unboundSettledPaymentIds: ['forged-pay'] }),
+      );
+    });
+
+    // The log level follows the coverage decision: our leg alone covers the order, so Paid is written
+    // and the ignored /me sibling is logged at INFO — a covered order never pages anyone.
+    test('an unbound sibling beside a covering settlement -> Paid, logged at info not warn', async () => {
+      jest.spyOn(DefaultOrderService.prototype, 'getOrderByPaymentId').mockResolvedValue(
+        anOrder(OrderPaymentState.PENDING, {
+          paymentInfo: {
+            payments: [
+              { id: 'pi_11111', typeId: 'payment' },
+              { id: 'forged-pay', typeId: 'payment' },
+            ],
+          },
+        }),
+      );
+      const { interfaceId: _dropped, ...withoutInterfaceId } = mockGetPaymentResult;
+      jest.spyOn(DefaultPaymentService.prototype, 'getPayment').mockResolvedValue({
+        ...withoutInterfaceId,
+        id: 'forged-pay',
+        createdBy: { clientId: 'storefront-client', isPlatformClient: false, anonymousId: 'anon-1' },
+        paymentMethodInfo: { paymentInterface: 'checkout-stripe', method: 'card' },
+        transactions: [
+          {
+            type: 'Charge',
+            state: 'Success',
+            amount: { type: 'centPrecision', centAmount: 100, currencyCode: 'MXN', fractionDigits: 2 },
+          },
+        ],
+      } as unknown as typeof mockGetPaymentResult);
+      const post = arrangeOrderWrite();
+      (Logger.log.warn as jest.Mock).mockClear();
+      (Logger.log.info as jest.Mock).mockClear();
+
+      await stripePaymentService.reflectOrderPaymentStateBestEffort(succeededEvent(13200, 'mxn'));
+
+      expect(post).toHaveBeenCalledWith({
+        body: { version: 7, actions: [{ action: 'changePaymentState', paymentState: OrderPaymentState.PAID }] },
+      });
+      expect(Logger.log.info).toHaveBeenCalledWith(
+        'Charge/Success ignored: its payment does not carry the connector binding',
+        expect.objectContaining({ unboundSettledPaymentIds: ['forged-pay'] }),
+      );
+      expect(Logger.log.warn).not.toHaveBeenCalledWith(
+        'Charge/Success ignored: its payment does not carry the connector binding',
+        expect.anything(),
+      );
+    });
+
+    // A sibling with no createdBy at all has no provenance and does not count either.
+    test('a sibling payment without createdBy does not count toward coverage', async () => {
+      jest.spyOn(DefaultOrderService.prototype, 'getOrderByPaymentId').mockResolvedValue(
+        anOrder(OrderPaymentState.PENDING, {
+          paymentInfo: {
+            payments: [
+              { id: 'pi_11111', typeId: 'payment' },
+              { id: 'sibling-pay', typeId: 'payment' },
+            ],
+          },
+        }),
+      );
+      jest.spyOn(DefaultPaymentService.prototype, 'getPayment').mockResolvedValue({
+        ...mockGetPaymentResult,
+        transactions: [
+          {
+            type: 'Charge',
+            state: 'Success',
+            amount: { type: 'centPrecision', centAmount: 3200, currencyCode: 'MXN', fractionDigits: 2 },
+          },
+        ],
+      } as unknown as typeof mockGetPaymentResult);
+      const post = arrangeOrderWrite();
+
+      await stripePaymentService.reflectOrderPaymentStateBestEffort(succeededEvent(10000, 'mxn'));
+
+      expect(post).not.toHaveBeenCalled();
+    });
+
+    // ...and coverage still holds under split tender: amount_received + every real
     // sibling charge still short of the gross -> skip.
     test('split tender: amount_received + sibling charges still undercovering -> no Paid', async () => {
       jest.spyOn(DefaultOrderService.prototype, 'getOrderByPaymentId').mockResolvedValue(
@@ -5291,7 +5629,7 @@ describe('stripe-payment.service', () => {
    *
    * The reason it exists at all: a PaymentIntent payload names its method only by id, so a bank
    * transfer sitting at Pending had NO method recorded in commercetools until the settling Charge
-   * arrived days later — or never. Reported by Luis 2026-08-21 against a real Pending order.
+   * arrived days later — or never. Observed on a real Pending order (2026-08-21).
    */
   describe('method resolvePaymentMethodType', () => {
     const piEvent = (paymentMethod: unknown): Stripe.Event =>
@@ -5331,7 +5669,7 @@ describe('stripe-payment.service', () => {
 
     // ***** RELEASE GATE *****
     // This sits in a webhook handler that must return non-2xx when a commercetools update fails so
-    // Stripe retries (KI-001). If a cosmetic lookup could throw, a missing label would become a
+    // Stripe retries. If a cosmetic lookup could throw, a missing label would become a
     // redelivery loop against an update that already succeeded.
     test('RELEASE GATE: never throws when the retrieve fails — resolves undefined', async () => {
       Stripe.prototype.paymentMethods = {
@@ -5574,7 +5912,7 @@ describe('stripe-payment.service', () => {
 
     test('ignores a caller-supplied idempotencyKey; the Stripe key stays installment-anchored', async () => {
       const { create } = arrangeHappyPath();
-      await stripePaymentService.handleTransaction({ ...draft, idempotencyKey: 'attacker-supplied' });
+      await stripePaymentService.handleTransaction({ ...draft, idempotencyKey: 'caller-supplied' });
       const [, options] = create.mock.calls[0] as [unknown, { idempotencyKey: string }];
       expect(options.idempotencyKey).toStrictEqual('charge-33333333-3333-3333-3333-333333333333');
     });

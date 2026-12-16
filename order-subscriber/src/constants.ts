@@ -30,11 +30,11 @@ export const NOTIFICATION_TYPE_RESOURCE_CREATED = 'ResourceCreated';
  * checkout subscriber would stamp `Pending` on orders it has no business touching, and in a project
  * shared between staging and every developer's slot that is not a hypothetical.
  *
- * `paymentInterface` is the authoritative discriminator because it is OUR data, written by this
- * connector when it creates the payment. The sibling connector writes `'stripe'`, so the two are
- * distinguishable. This is the same field that made it possible to attribute measurements during the
- * 2026-08-18/19 investigation, where neither the Stripe account nor commercetools'
- * `lastModifiedBy` could (all four deployments share one CT API client).
+ * `paymentInterface` is the ATTRIBUTION filter, not proof of origin — a shopper can write the same string
+ * through the My Payments API; whether a `Charge/Success` counts as money is `guard.ts`'s server-set
+ * binding. The sibling connector writes `'stripe'`, so the two are distinguishable;
+ * it is the field that attributed the 2026-08-18/19 measurements, where neither the Stripe account nor
+ * commercetools' `lastModifiedBy` could (all four deployments share one CT API client).
  */
 export const PAYMENT_INTERFACE = 'checkout-stripe';
 

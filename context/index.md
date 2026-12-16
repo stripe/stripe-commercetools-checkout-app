@@ -57,7 +57,6 @@ and `Order.paymentState` reflection. Three applications: enabler, processor, ord
 | Rules for webhooks | `business-rules/webhook-handling.md` |
 | Rules for the **order** payment state | `business-rules/order-payment-state.md` |
 | Rules for the order subscription | `business-rules/order-subscription.md` |
-| What gets stripped from a persisted event, and why | `business-rules/webhook-handling.md` Rule 9 |
 | Why does the bank transfer tab never appear? | `business-rules/payment-behavior-rules.md` Rules 6 and 8 |
 | Which IBAN does a EUR shopper see? | `business-rules/payment-behavior-rules.md` Rules 6-7 (`euBankTransferCountry`) |
 | Rules for multi-capture | `business-rules/multi-operations.md` |
@@ -100,7 +99,7 @@ and `Order.paymentState` reflection. Three applications: enabler, processor, ord
 | `business-rules/payment-lifecycle.md` | What `GET /payments` and the confirm gate guarantee |
 | `business-rules/recurring-charges.md` | What `POST /operations/transactions` guarantees |
 | `business-rules/refunds-reversals.md` | Refunds, reversals and payment operations |
-| `business-rules/webhook-handling.md` | Signature, dedup, scoped exceptions, redaction |
+| `business-rules/webhook-handling.md` | Signature, dedup, scoped exceptions |
 | `workflows/charge-recurring-installment.md` | Recurring installment charge, step by step |
 | `workflows/deploy-connector.md` | Deploy and undeploy |
 | `workflows/process-async-settlement.md` | Crypto / stablecoin async settlement |

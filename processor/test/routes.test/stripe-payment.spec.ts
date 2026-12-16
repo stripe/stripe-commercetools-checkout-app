@@ -547,7 +547,7 @@ describe('Stripe Payment APIs', () => {
     // `payload` property and the signature header as `header`. The route used to log
     // JSON.stringify(err), which wrote the entire body — for a bank transfer that is the merchant
     // IBAN/BIC, the unauthenticated instructions URL and a live client_secret — to a sink that is
-    // typically readable by more people than Merchant Center payment-read users, bypassing the
+    // typically readable by more people than Merchant Center payment-read users, outside the
     // redaction choke point in StripeEventConverter. Asserted on content, not on shape, so the
     // test still bites if the log call is restructured.
     test('it should never log the raw webhook payload when signature verification fails.', async () => {
@@ -609,10 +609,12 @@ describe('Stripe Payment APIs', () => {
       expect(logged).not.toContain('pi_bt_11111_secret');
       expect(logged).not.toContain('v1=gk2j34gk2j34g2k3j4');
 
-      // The fix must not trade a leak for a lost night: the failure has to stay diagnosable.
-      // These five messages are the only ones stripe-node throws here, and they are what
-      // distinguishes a misconfigured signing secret from clock skew from a mangled raw body.
-      expect(logged).toContain('Timestamp outside the tolerance zone');
+      // The fix must not trade a leak for a lost night: the failure has to stay diagnosable. The
+      // SDK's message is not logged (it can embed the signing secret's suffix), so a fixed
+      // reason code carries what distinguishes a misconfigured signing secret from clock skew from
+      // a mangled raw body.
+      expect(logged).not.toContain('Timestamp outside the tolerance zone');
+      expect(logged).toContain('timestamp_outside_tolerance');
       expect(logged).toContain('StripeSignatureVerificationError');
     });
 
@@ -642,7 +644,7 @@ describe('Stripe Payment APIs', () => {
     });
 
     // -----------------------------------------------------------------------
-    // Bank transfers (customer_balance) — SB3-207 task 005
+    // Bank transfers (customer_balance)
     //
     // These test the ROUTE's narrowing, which is the only thing standing between card 3DS and a
     // booked Authorization/Pending now that the converter returns one unconditionally for
@@ -719,7 +721,7 @@ describe('Stripe Payment APIs', () => {
     });
 
     // -----------------------------------------------------------------------
-    // The two-axis gate split — SB3-207 task 028 / ADR-009
+    // The two-axis gate split
     //
     // `Order.paymentState` and `Payment.transactions[].state` are separate axes with DIFFERENT
     // gates, and that is the decision of the 2026-08-18 session rather than an oversight:

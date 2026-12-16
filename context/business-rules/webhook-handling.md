@@ -17,8 +17,8 @@ cancellation) are reflected in CT.
 **Implementation:**
 
 - Header presence check: `processor/src/libs/fastify/hooks/stripe-header-auth.hook.ts:4-13` → `StripeHeaderAuthHook.authenticate()` (the check is `:7`)
-- Empty/placeholder-secret guard: `processor/src/routes/stripe-payment.route.ts:224-227` → rejects with 400 before `constructEvent` when `isWebhookSigningSecretUsable` is false.
-- Cryptographic verification: `processor/src/routes/stripe-payment.route.ts:212-266` → `stripeWebhooksRoutes` handler — calls `stripeApi().webhooks.constructEvent(rawBody, signature, stripeWebhookSigningSecret)` (`:232-236`) and returns 400 on failure (`:266`). The failure log carries `errorType` and `errorMessage` only, never the error object.
+- Empty/placeholder-secret guard: `processor/src/routes/stripe-payment.route.ts:248-251` → rejects with 400 before `constructEvent` when `isWebhookSigningSecretUsable` is false.
+- Cryptographic verification: `processor/src/routes/stripe-payment.route.ts` → `stripeWebhooksRoutes` handler — calls `stripeApi().webhooks.constructEvent(rawBody, signature, stripeWebhookSigningSecret)` and returns 400 with the fixed body `Webhook Error: signature verification failed` on failure. The failure log carries `errorType`, a fixed `reason` code from `classifyWebhookVerificationFailure` and the request id — never the error object and never `err.message`.
 
 ---
 
@@ -28,7 +28,7 @@ cancellation) are reflected in CT.
 
 **Invariant:** Processing happens within the request lifecycle. There is no queue or background job.
 
-**Implementation:** `processor/src/routes/stripe-payment.route.ts:269-397` → `stripeWebhooksRoutes` handler — `await opts.paymentService.processStripeEvent(event)` (and friends) runs first, `reply.status(200).send()` is the final statement (`:397`).
+**Implementation:** `processor/src/routes/stripe-payment.route.ts` → `stripeWebhooksRoutes` handler — `await opts.paymentService.processStripeEvent(event)` (and friends) runs first, `reply.status(200).send()` is the final statement.
 
 ---
 
@@ -61,7 +61,7 @@ cancellation) are reflected in CT.
 
 **Invariant:** The converter always produces the same output for the same input event. Never conditionally change the transaction type based on prior CT state.
 
-**Implementation:** `processor/src/services/converters/stripeEventConverter.ts:263-386` → `populateTransactions()`. The router in `processor/src/routes/stripe-payment.route.ts:269-395` dispatches each event type to either `processStripeEvent()`, `processStripeEventRefunded()` (multi-ops `charge.refunded`), or `processStripeEventMultipleCaptured()` (multi-ops `charge.updated`).
+**Implementation:** `processor/src/services/converters/stripeEventConverter.ts:263-386` → `populateTransactions()`. The router in `processor/src/routes/stripe-payment.route.ts` dispatches each event type to either `processStripeEvent()`, `processStripeEventRefunded()` (multi-ops `charge.refunded`), or `processStripeEventMultipleCaptured()` (multi-ops `charge.updated`).
 
 ---
 
@@ -73,7 +73,7 @@ cancellation) are reflected in CT.
 
 **Invariant:** When multi-operations is enabled, always use the enhanced refund handler. Never use the cumulative `amount_refunded` field for individual refund transactions.
 
-**Implementation:** `processor/src/routes/stripe-payment.route.ts:375-383` (dispatcher branch on `stripeEnableMultiOperations`) and `processor/src/services/stripe-payment.service.ts:2741-2796` → `processStripeEventRefunded()` (refund lookup `:2746-2752`, per-refund amount `:2760-2767`) vs `processStripeEvent()`.
+**Implementation:** `processor/src/routes/stripe-payment.route.ts` (dispatcher branch on `stripeEnableMultiOperations`) and `processor/src/services/stripe-payment.service.ts:2792-2847` → `processStripeEventRefunded()` (refund lookup `:2797-2803`, per-refund amount `:2811-2818`) vs `processStripeEvent()`.
 
 > Same invariant, seen from the refund side: `multi-operations.md` Rule 4.
 
@@ -87,27 +87,26 @@ cancellation) are reflected in CT.
 
 **Invariant:** Always check `ctPaymentMethodService.getByTokenValue({ customerId, paymentInterface, tokenValue })` before calling `ctPaymentMethodService.save()`. If the token exists, return the existing record and skip the save.
 
-**Implementation:** `processor/src/services/stripe-payment.service.ts:3726-3769` → `savePaymentMethodIfNew()` (lookup `:3731-3743`, save `:3755-3760`; an `ErrorResourceNotFound` from the lookup means "absent", any other error is rethrown), called from `storePaymentMethod()` (`:2606-2660`). The dispatcher in `processor/src/routes/stripe-payment.route.ts:283` calls `storePaymentMethod` for both `payment_intent.succeeded` and `charge.succeeded`. It skips when the event carries no `ct_customer_id` or the Stripe method has no customer (`:2611-2626`).
+**Implementation:** `processor/src/services/stripe-payment.service.ts:3777-3820` → `savePaymentMethodIfNew()` (lookup `:3782-3794`, save `:3806-3811`; an `ErrorResourceNotFound` from the lookup means "absent", any other error is rethrown), called from `storePaymentMethod()` (`:2657-2711`). The dispatcher in `processor/src/routes/stripe-payment.route.ts` calls `storePaymentMethod` for both `payment_intent.succeeded` and `charge.succeeded`. It skips when the event carries no `ct_customer_id` or the Stripe method has no customer (`:2662-2677`).
 
 ---
 
 ## Rule 6: Async-settlement events are deduped; `requires_action` is narrowed at the route
 
-**What:** Two events are async-settlement events — `payment_intent.processing` (crypto/stablecoin) and `payment_intent.requires_action` (bank transfer). Both are subscribed, both route to `processStripeEvent()`, and both map to a single `Authorization/Pending`. Membership is declared once, in `ASYNC_PENDING_EVENTS`, and drives three behaviours:
+**What:** Two events are async-settlement events — `payment_intent.processing` (crypto/stablecoin) and `payment_intent.requires_action` (bank transfer). Both are subscribed, both route to `processStripeEvent()`, and both map to a single `Authorization/Pending`. Membership is declared once, in `ASYNC_PENDING_EVENTS`, and drives:
 
 1. **Dedup.** Before writing, `hasTransactionInState()` skips the write if a `Charge/Success` or an `Authorization/Pending` already exists — the synchronous gate may have written the Pending first for non-redirect methods, and Stripe may redeliver. The confirm gate applies the same check before its own Pending write, so **both** writers of `Authorization/Pending` dedup.
-2. **Scoped rethrow.** A CT-update failure on these events is **rethrown** (non-2xx → Stripe retries).
-3. **Amount source.** The amount comes from `pi.amount`, never `amount_received` (`amount_received` is `0` for the whole in-flight window).
+2. **Amount source.** The amount comes from `pi.amount`, never `amount_received` (`amount_received` is `0` for the whole in-flight window).
 
 **`requires_action` is narrowed at the route, not in the converter.** Card 3DS (`use_stripe_sdk`), Boleto (`boleto_display_details`), ACH microdeposits (`verify_with_microdeposits`) and redirect-based methods emit the identical event. `isBankTransferNextAction()` — strict equality on `next_action.type === 'display_bank_transfer_instructions'` plus a presence check on the instructions object — decides which ones reach `processStripeEvent()` at all. Everything else keeps a log-only path. The converter's case is unconditional.
 
 **`payment_intent.partially_funded` is NOT an async-settlement event**, and the exclusion is deliberate. It writes no transaction — an `Authorization/Pending` carries the PaymentIntent id as `interactionId`, so the SDK matches it to the authorization already there and at most moves its state, and a partial `Charge/Success` would recognise revenue that sits in the customer's cash balance rather than on the platform balance. It is not in `ASYNC_PENDING_EVENTS`.
 
-**Why:** async settlement must not be lost. Rethrowing lets Stripe retry; the dedup makes that retry safe.
+**Why:** async settlement must not be lost.
 
-**Invariant:** For every member of `ASYNC_PENDING_EVENTS`: never write a duplicate `Pending`; the `catch` of `processStripeEvent` rethrows exactly when the event type is a member; never take the amount from `amount_received`. For `requires_action` specifically: never write a CT transaction for a payment method other than bank transfer. For `partially_funded`: never write a transaction at all.
+**Invariant:** For every member of `ASYNC_PENDING_EVENTS`: never write a duplicate `Pending`; never take the amount from `amount_received`. For `requires_action` specifically: never write a CT transaction for a payment method other than bank transfer. For `partially_funded`: never write a transaction at all.
 
-**Implementation:** `processor/src/connectors/actions.ts:65-86` (`enabled_events`); `processor/src/routes/stripe-payment.route.ts:292-343` (the merged `requires_action`/`partially_funded` case and its predicate, `:336-341`); `processor/src/services/stripe-payment.service.ts` → `ASYNC_PENDING_EVENTS` (`:84-87`), `ZERO_TRANSACTION_PERSIST_EVENTS` (`:98`), `processStripeEvent()` (dedup `:2040-2045`, zero-transaction persist `:2047-2065`, rethrow `:2117-2119`), `isRedundantAsyncPendingEvent()` (`:2134-2157`), confirm-side dedup `writeAsyncSettlementPendingAuthorization()` (`:1755-1780`); `processor/src/utils.ts:84-87` → `isBankTransferNextAction()`; `processor/src/services/converters/stripeEventConverter.ts` (`case PAYMENT_INTENT__PROCESSING` `:289-301`, `case PAYMENT_INTENT__REQUIRED_ACTION` `:303-327`, `case PAYMENT_INTENT__PARTIALLY_FUNDED` `:328-336`).
+**Implementation:** `processor/src/connectors/actions.ts:66-87` (`enabled_events`); `processor/src/routes/stripe-payment.route.ts` (the merged `requires_action`/`partially_funded` case and its predicate); `processor/src/services/stripe-payment.service.ts` → `ASYNC_PENDING_EVENTS` (`:86-89`), `ZERO_TRANSACTION_PERSIST_EVENTS` (`:100`), `processStripeEvent()` (dedup `:2071-2076`, zero-transaction persist `:2078-2096`), `isRedundantAsyncPendingEvent()` (`:2165-2188`), confirm-side dedup `writeAsyncSettlementPendingAuthorization()` (`:1786-1811`); `processor/src/utils.ts:84-87` → `isBankTransferNextAction()`; `processor/src/services/converters/stripeEventConverter.ts` (`case PAYMENT_INTENT__PROCESSING` `:289-301`, `case PAYMENT_INTENT__REQUIRED_ACTION` `:303-327`, `case PAYMENT_INTENT__PARTIALLY_FUNDED` `:328-336`).
 
 ---
 
@@ -122,7 +121,7 @@ cancellation) are reflected in CT.
 
 **Invariant:** `convert()` must never be called for `customer_cash_balance_transaction.created` (its route case calls only `logCustomerCashBalanceTransaction`). A refund event must never write a CT transaction unless its `status` is `failed` or `canceled` (`processStripeEventRefundFailed` is called only then).
 
-**Implementation:** `processor/src/routes/stripe-payment.route.ts:182-208` → `logCustomerCashBalanceTransaction()` (error level `:203-205`), its case `:344-346`, and the `REFUND__UPDATED`/`REFUND__FAILED` case `:347-374` (status gate `:367`); `processor/src/services/stripe-payment.service.ts:2682-2739` → `processStripeEventRefundFailed()`; `processor/src/services/converters/stripeEventConverter.ts:30-32` → the guard at the top of `convert()`.
+**Implementation:** `processor/src/routes/stripe-payment.route.ts` → `logCustomerCashBalanceTransaction()`, its case, and the `REFUND__UPDATED`/`REFUND__FAILED` case with its status gate; `processor/src/services/stripe-payment.service.ts:2733-2790` → `processStripeEventRefundFailed()`; `processor/src/services/converters/stripeEventConverter.ts:30-32` → the guard at the top of `convert()`.
 
 ---
 
@@ -134,7 +133,7 @@ cancellation) are reflected in CT.
 
 **Invariant:** never issue a commercetools lookup or write for an event whose `ct_payment_id` is absent. The guard must sit **before** the dedup lookup, not after.
 
-**Implementation:** `processor/src/services/stripe-payment.service.ts:2026-2032` → `processStripeEvent()`, immediately after `convert()` (`:2003`) and before the dedup (`:2040`). The order reflection applies the same guard on its own path (`:2284-2290`).
+**Implementation:** `processor/src/services/stripe-payment.service.ts:2057-2063` → `processStripeEvent()`, immediately after `convert()` (`:2034`) and before the dedup (`:2071`). The order reflection applies the same guard on its own path (`:2315-2321`).
 
 ---
 
@@ -142,8 +141,8 @@ cancellation) are reflected in CT.
 
 **What:** after the `payment_intent.succeeded` write loop, an `Authorization/Pending` on the payment is transitioned to `Authorization/Success`. This step is best-effort: a failure is logged at warn and does not block the payment flow.
 
-**Why:** async settlement (Rule 6) writes a pending authorization that would otherwise stay pending after the money arrives (`processor/src/services/stripe-payment.service.ts:2192-2197`). It is best-effort so a failure never blocks the successful-payment flow. This is also why the order reflection must read ownership **before** `processStripeEvent` runs (`order-payment-state.md` Rule 8).
+**Why:** async settlement (Rule 6) writes a pending authorization that would otherwise stay pending after the money arrives (`processor/src/services/stripe-payment.service.ts:2223-2228`). It is best-effort so a failure never blocks the successful-payment flow. This is also why the order reflection must read ownership **before** `processStripeEvent` runs (`order-payment-state.md` Rule 8).
 
 **Invariant:** `transitionPendingAuthorizationToSuccess` runs for every `payment_intent.succeeded` that reached the end of the write loop, and is a no-op when no `Authorization/Pending` exists (card).
 
-**Implementation:** `processor/src/services/stripe-payment.service.ts:2085-2087` (call) and `:2198-2228` (method).
+**Implementation:** `processor/src/services/stripe-payment.service.ts:2116-2118` (call) and `:2229-2259` (method).

@@ -1,3 +1,5 @@
+import { PAYMENT_INTERFACE } from './constants';
+
 /**
  * The one guard this module needs, and the reason it is one condition rather than a matrix.
  *
@@ -31,6 +33,11 @@ export const shouldWritePending = (currentPaymentState: string | undefined | nul
  * `paymentInfo.payments[*]`, so no extra expand is required to read it.
  */
 export type PaymentLike = {
+  /** Set by commercetools, never by the caller — the provenance half of the binding. */
+  createdBy?: { customer?: unknown; anonymousId?: string; associate?: unknown };
+  /** The PSP reference; only a client holding `manage_payments` can set it (`MyPaymentDraft` has none). */
+  interfaceId?: string;
+  paymentMethodInfo?: { paymentInterface?: string };
   transactions?: Array<{
     type?: string;
     state?: string;
@@ -42,7 +49,7 @@ export type PaymentLike = {
 export type TargetPaymentState = 'Paid' | 'Pending';
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
-// THE COVERAGE INVARIANT — closes the cross-cart binding exploit.
+// THE COVERAGE INVARIANT — a settled payment counts only toward an order it covers.
 //
 // WHY IT EXISTS. A shopper can create a Stripe PaymentIntent + commercetools Payment on a cheap
 // cart, re-point that Payment at a more expensive cart via `/me/carts` before settlement, then pay
@@ -87,6 +94,47 @@ export const amountCoversOrderTotal = (
   settledCentAmount >= orderGrossTotal.centAmount;
 
 /**
+ * Does this payment carry the connector binding — is it a payment whose `Charge/Success` can be taken
+ * as proof that money settled?
+ *
+ * A `Charge/Success` is only as trustworthy as whoever wrote it, and the transaction itself does not
+ * say: its `state`, `interactionId`, `interfaceId` and custom fields are all reachable from a shopper
+ * token through the My Payments API (`MyPaymentAddTransactionAction` takes a full `TransactionDraft`).
+ * What the shopper cannot write is decided by commercetools itself:
+ *
+ *  1. `createdBy` — stamped by the server. A payment created through `/me` always records the shopper
+ *     (`customer`, or `anonymousId` for a guest token); a B2B associate token records `associate`. A
+ *     payment created by a backend API client records the client only. No `createdBy` = no provenance
+ *     = not trusted.
+ *  2. `Payment.interfaceId` — `MyPaymentDraft` has no `interfaceId` and `MyPaymentUpdateAction` has no
+ *     `setInterfaceId` (a draft that sends one is created with it null, verified live 2026-12-09). For
+ *     OUR interface it must also be a PaymentIntent (`pi_`), which is what the connector stamps through
+ *     `pspReference`. A sibling connector's reference is its own PSP's, so only presence is required.
+ *
+ * Deliberately NOT part of the binding: the transaction's `interactionId` (multi-capture rewrites it to
+ * the balance transaction `txn_…`, so comparing it with `interfaceId` would reject a legitimate charge)
+ * and `Payment.key` (already unreachable from `/me`, and its format differs between the session and
+ * the recurring path — it would add fragility, not protection).
+ *
+ * DUPLICATED BYTE-IDENTICAL in `processor/src/utils.ts`, for the same reason as
+ * `amountCoversOrderTotal` below: the two Connect apps cannot share code.
+ */
+export const paymentCarriesConnectorBinding = (
+  payment: {
+    createdBy?: { customer?: unknown; anonymousId?: string; associate?: unknown };
+    interfaceId?: string;
+    paymentMethodInfo?: { paymentInterface?: string };
+  },
+  ourPaymentInterface: string,
+): boolean => {
+  const createdBy = payment.createdBy;
+  if (!createdBy || createdBy.customer || createdBy.anonymousId || createdBy.associate) return false;
+  const interfaceId = payment.interfaceId ?? '';
+  if (!interfaceId) return false;
+  return payment.paymentMethodInfo?.paymentInterface !== ourPaymentInterface || interfaceId.startsWith('pi_');
+};
+
+/**
  * The sum, in cents, of every `Charge/Success` transaction denominated in `currencyCode`.
  *
  * NEVER sums across currencies: a transaction whose `amount.currencyCode` differs is skipped
@@ -112,12 +160,14 @@ export const sumSuccessfulCharges = (payments: readonly PaymentLike[], currencyC
  * still gated on OUR involvement (see `resolveTargetPaymentState`); this function only answers "is the
  * order, in total, covered". Pass the order's full expanded payment set.
  *
- * WHY SUMMING EVERY `Charge/Success` IS SAFE against the cross-cart exploit: a shopper CANNOT forge a
- * `Charge/Success`. The public `/me` API creates transactions via `MyTransactionDraft`, which has NO
- * `state` field — only a connector holding `manage_payments` can write `state: 'Success'`. So an
- * attacker cannot inject a fake covering charge from another "payment"; every summed Success is one a
- * trusted connector actually settled. The exploit (a small real charge re-pointed onto a big order)
- * stays closed because that small charge still does not sum to the gross.
+ * ONLY PAYMENTS CARRYING THE CONNECTOR BINDING MAY BE PASSED HERE (`paymentCarriesConnectorBinding`;
+ * `resolveTargetPaymentState` filters before calling). This used to say a shopper cannot forge a
+ * `Charge/Success` because `MyTransactionDraft` has no `state` — that was wrong: the My
+ * Payments API takes a full `TransactionDraft`, `state` included. Live, commercetools persisted such a
+ * transaction as `Initial` anyway, but that is observed platform behaviour, not a documented contract,
+ * so the coverage sum no longer rests on it: it rests on fields the server sets. The
+ * coverage rule still holds for a small real charge re-pointed onto a big order, because that small
+ * charge still does not sum to the gross.
  */
 export const chargesCoverOrderTotal = (
   payments: readonly PaymentLike[],
@@ -164,7 +214,7 @@ export const chargesCoverOrderTotal = (
  * the honest owner of a settled-but-short payment. See `chargesCoverOrderTotal`. The comparison is
  * against the caller-supplied gross, which MUST be the tax-inclusive
  * `order.taxedPrice?.totalGross ?? order.totalPrice` — Stripe charges tax-inclusive, so comparing
- * against a pre-tax total would leave a tax-sized hole the exploit could still slip through.
+ * against a pre-tax total would accept a charge that covers the net but not the tax.
  *
  * NEVER USED TO CHANGE AN EXISTING STATE. The caller only reaches this after `shouldWritePending`
  * has established that `paymentState` is unset, so this function reflects onto an empty field and
@@ -181,26 +231,40 @@ export const chargesCoverOrderTotal = (
  * Pending and manual-capture branches stay on OURS: those describe the state of our own rail, which a
  * sibling connector's transactions must not influence.
  *
+ * ONLY BOUND PAYMENTS SETTLE. A `Charge/Success` counts — for involvement and for
+ * coverage alike — only on a payment that carries the connector binding (`paymentCarriesConnectorBinding`).
+ * A payment the shopper made through `/me`, of our interface or any other, is outside both: it can
+ * neither make us write nor complete a split tender. A split tender whose other leg is unbound
+ * therefore stays unwritten (manual review) rather than `Paid` — the reversible default.
+ * The `Pending` branch reads only bound payments too: every `Authorization/Pending` the connector writes
+ * stamps `interfaceId` in the same update, so a legitimate pending rail is always bound.
+ *
  * @param ourPayments The order's payments **belonging to this connector**, expanded. See the caller.
  * @param orderGrossTotal The order's TAX-INCLUSIVE gross, `order.taxedPrice?.totalGross ?? order.totalPrice`.
  * @param allPayments EVERY expanded payment on the order (ours and siblings'), for the coverage sum.
  *   Defaults to `ourPayments` for the single-connector case where the two sets are identical.
+ * @param ourPaymentInterface This connector's `paymentInterface`, which holds a payment to the `pi_`
+ *   rule of the binding.
  */
 export const resolveTargetPaymentState = (
   ourPayments: readonly PaymentLike[],
   orderGrossTotal: { centAmount: number; currencyCode: string },
   allPayments: readonly PaymentLike[] = ourPayments,
+  ourPaymentInterface: string = PAYMENT_INTERFACE,
 ): TargetPaymentState | undefined => {
-  const ourTransactions = ourPayments.flatMap((payment) => payment.transactions ?? []);
+  const isBound = (payment: PaymentLike) => paymentCarriesConnectorBinding(payment, ourPaymentInterface);
+  const ourBoundTransactions = ourPayments.filter(isBound).flatMap((payment) => payment.transactions ?? []);
 
-  // Involvement: we only consider `Paid` once WE have a settled charge on the order. Coverage is then
-  // judged across ALL the order's charges (split tender). An our-charge that, together with any
-  // sibling charges, still does NOT cover the gross — the cross-cart binding exploit — returns
-  // undefined (manual review), never `Pending`: the money settled, so `Pending` would misdescribe it.
-  // This branch does not fall through to the pending authorization below, by design.
-  if (ourTransactions.some((t) => t.type === 'Charge' && t.state === 'Success')) {
-    return chargesCoverOrderTotal(allPayments, orderGrossTotal) ? 'Paid' : undefined;
+  // Involvement: we only consider `Paid` once WE have a settled charge on the order, on a payment that
+  // carries the binding. Coverage is then judged across ALL the order's BOUND charges (split tender). An
+  // our-charge that, together with any bound sibling charges, still does NOT cover the gross — the
+  // undercovered case — returns undefined (manual review), never `Pending`: the money settled,
+  // so `Pending` would misdescribe it. This branch does not fall through to the pending authorization
+  // below, by design.
+  if (ourBoundTransactions.some((t) => t.type === 'Charge' && t.state === 'Success')) {
+    return chargesCoverOrderTotal(allPayments.filter(isBound), orderGrossTotal) ? 'Paid' : undefined;
   }
-  if (ourTransactions.some((t) => t.type === 'Authorization' && t.state === 'Pending')) return 'Pending';
+  // Pending, like Paid, only from a bound payment: an unbound authorization says nothing about our rail.
+  if (ourBoundTransactions.some((t) => t.type === 'Authorization' && t.state === 'Pending')) return 'Pending';
   return undefined;
 };

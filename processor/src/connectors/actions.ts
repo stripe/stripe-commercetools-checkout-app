@@ -5,6 +5,7 @@ import {
   typeLineItem,
 } from '../custom-types/custom-types';
 import { log } from '../libs/logger';
+import { errorLogFields } from '../libs/logger/error-log-fields';
 import Stripe from 'stripe';
 import { stripeApi } from '../clients/stripe.client';
 import { addOrUpdateCustomType, deleteOrUpdateCustomType } from '../services/commerce-tools/customTypeHelper';
@@ -31,7 +32,7 @@ export async function handleRequest({
     log.info(`${loggerId} ${startMessage}`);
     fn();
   } catch (error) {
-    log.error(loggerId, error);
+    log.error(loggerId, errorLogFields(error));
     if (throwError) {
       throw error;
     }
@@ -51,7 +52,7 @@ export async function retrieveWebhookEndpoint(weId: string): Promise<Stripe.Webh
   try {
     return await stripeApi().webhookEndpoints.retrieve(weId);
   } catch (error) {
-    log.error('[RETRIEVE_WEBHOOK_ENDPOINT]', error);
+    log.error('[RETRIEVE_WEBHOOK_ENDPOINT]', errorLogFields(error));
   }
 }
 
@@ -87,7 +88,7 @@ export async function updateWebhookEndpoint(weId: string, weAppUrl: string): Pro
       url: weAppUrl,
     });
   } catch (error) {
-    log.error('[UPDATE_WEBHOOK_ENDPOINT]', error);
+    log.error('[UPDATE_WEBHOOK_ENDPOINT]', errorLogFields(error));
   }
 }
 

@@ -116,7 +116,7 @@ deployAs:
             business-rules/payment-behavior-rules.md for selection and security rules.
             Example - {"MX":{"captureMethod":"manual"},"store-ca":{"flowType":"pi_first"},"DE":{"euBankTransferCountry":"DE"}}
         - key: STRIPE_API_VERSION
-          description: Stripe API version to use (example - 2025-12-15.clover).
+          description: Stripe API version of the ephemeral keys handed to the client-side SDK; server-side Stripe calls use the version pinned in code (example - 2025-12-15.clover).
           default: '2025-12-15.clover'
         - key: CT_CUSTOM_TYPE_LAUNCHPAD_PURCHASE_ORDER_KEY
           description: Custom type key for launchpad purchase order number.

@@ -5,6 +5,7 @@ import {
   ORDER_PAYMENT_STATE_BY_EVENT,
   parseJSON,
   parsePaymentElementOptions,
+  paymentCarriesConnectorBinding,
   shouldTransitionOrderPaymentState,
 } from '../../src/utils';
 import { OrderPaymentState, StripeEvent } from '../../src/services/types/stripe-payment.type';
@@ -155,7 +156,7 @@ describe('isBankTransferNextAction', () => {
 });
 
 // ===========================================================================
-// Order.paymentState — the second state axis (SB3-207 task 028, ADR-009)
+// Order.paymentState — the second state axis
 // ===========================================================================
 
 describe('ORDER_PAYMENT_STATE_BY_EVENT', () => {
@@ -247,5 +248,51 @@ describe('shouldTransitionOrderPaymentState', () => {
 
   test('treats an empty string like unset', () => {
     expect(shouldTransitionOrderPaymentState('', PENDING)).toBe(true);
+  });
+});
+
+// The same predicate as `order-subscriber/src/guard.ts` (duplicated byte-identical).
+describe('paymentCarriesConnectorBinding', () => {
+  const OURS = 'checkout-stripe';
+  const connectorCreatedBy = { clientId: 'connector-api-client', isPlatformClient: false };
+
+  test('our payment created by the connector and stamped with a PaymentIntent is bound', () => {
+    expect(
+      paymentCarriesConnectorBinding(
+        { createdBy: connectorCreatedBy, interfaceId: 'pi_1', paymentMethodInfo: { paymentInterface: OURS } },
+        OURS,
+      ),
+    ).toBe(true);
+  });
+
+  test('a sibling connector payment needs an interfaceId, not a PaymentIntent', () => {
+    expect(
+      paymentCarriesConnectorBinding(
+        { createdBy: connectorCreatedBy, interfaceId: 'gc_1', paymentMethodInfo: { paymentInterface: 'gift' } },
+        OURS,
+      ),
+    ).toBe(true);
+  });
+
+  test.each([
+    [
+      'a customer in createdBy (/me, customer token)',
+      { createdBy: { ...connectorCreatedBy, customer: { typeId: 'customer', id: 'c' } }, interfaceId: 'pi_1' },
+    ],
+    [
+      'an anonymousId in createdBy (/me, guest token)',
+      { createdBy: { ...connectorCreatedBy, anonymousId: 'a' }, interfaceId: 'pi_1' },
+    ],
+    [
+      'an associate in createdBy',
+      { createdBy: { ...connectorCreatedBy, associate: { typeId: 'customer', id: 'c' } }, interfaceId: 'pi_1' },
+    ],
+    ['no createdBy', { interfaceId: 'pi_1' }],
+    ['no interfaceId', { createdBy: connectorCreatedBy }],
+    ['our interface with a non-PaymentIntent interfaceId', { createdBy: connectorCreatedBy, interfaceId: 'seti_1' }],
+  ])('not bound: %s', (_l, payment) => {
+    expect(paymentCarriesConnectorBinding({ ...payment, paymentMethodInfo: { paymentInterface: OURS } }, OURS)).toBe(
+      false,
+    );
   });
 });
