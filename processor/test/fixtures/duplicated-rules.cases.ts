@@ -1,7 +1,7 @@
 /**
  * CASES FOR THE PURE RULES DUPLICATED BETWEEN THE TWO CONNECT APPS.
  *
- * `paymentCarriesConnectorBinding` and `amountCoversOrderTotal` live once in `order-subscriber/src/guard.ts`
+ * `paymentCarriesConnectorBinding`, `paymentWasReverted` and `amountCoversOrderTotal` live once in `order-subscriber/src/guard.ts`
  * and once in `processor/src/utils.ts`: the apps cannot share code (separate `deployAs` units,
  * `rootDir: ./src`). This file exists BYTE-IDENTICAL in `order-subscriber/test/fixtures/` and
  * `processor/test/fixtures/`, and each app's `duplicated-rules.spec.ts` runs its OWN copy of the rules over
@@ -9,7 +9,7 @@
  * `commercetools connect validate`, which builds and tests each app with only its own folder.
  *
  * `scripts/check-duplicated-rules.mjs` (repository root, outside both apps) checks that the two copies of
- * this file and of the two rules are still the same. Change a rule: change both copies and both copies of
+ * this file and of the three rules are still the same. Change a rule: change both copies and both copies of
  * this table, then run that script.
  */
 export const OURS = 'checkout-stripe';
@@ -83,4 +83,29 @@ export const COVERAGE_CASES: Array<[string, number, string, boolean]> = [
   ['lowercase Stripe currency', 50000, 'usd', true],
   ['other currency, larger number', 999999, 'JPY', false],
   ['zero', 0, 'USD', false],
+];
+
+const transactions = (...pairs: Array<[string, string]>) => ({
+  transactions: pairs.map(([type, state]) => ({ type, state })),
+});
+
+/** [label, payment, was its money given back or released?] */
+export const REVERTED_CASES: Array<[string, unknown, boolean]> = [
+  ['charge and Refund/Success', transactions(['Charge', 'Success'], ['Refund', 'Success']), true],
+  ['charge and Refund/Pending', transactions(['Charge', 'Success'], ['Refund', 'Pending']), true],
+  ['charge and Refund/Failure', transactions(['Charge', 'Success'], ['Refund', 'Failure']), false],
+  ['charge and Refund/Initial', transactions(['Charge', 'Success'], ['Refund', 'Initial']), false],
+  ['CancelAuthorization/Success', transactions(['CancelAuthorization', 'Success']), true],
+  ['CancelAuthorization/Pending', transactions(['CancelAuthorization', 'Pending']), true],
+  ['CancelAuthorization/Failure', transactions(['CancelAuthorization', 'Failure']), false],
+  ['CancelAuthorization/Initial', transactions(['CancelAuthorization', 'Initial']), false],
+  [
+    'a failed refund and a later successful one',
+    transactions(['Charge', 'Success'], ['Refund', 'Failure'], ['Refund', 'Success']),
+    true,
+  ],
+  ['charge only', transactions(['Charge', 'Success']), false],
+  ['Chargeback without a Refund', transactions(['Charge', 'Success'], ['Chargeback', 'Success']), false],
+  ['no transactions', {}, false],
+  ['empty transactions', { transactions: [] }, false],
 ];

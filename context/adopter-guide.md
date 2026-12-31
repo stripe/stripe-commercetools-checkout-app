@@ -156,16 +156,17 @@ the order with `Authorization/Success`, then `Charge/Success` when captured. Wit
 `Order.paymentState` becomes `Paid` **on commercetools Checkout's timing**: the order-subscriber
 writes it at `OrderCreated` only if `Charge/Success` is already on the Payment, which held because
 Checkout created the order 333–877 ms after the charge in the connector's measurements
-(`order-subscriber/src/guard.ts:185-192`). An order created before the charge is recorded —
+(`order-subscriber/src/guard.ts:210-217`). An order created before the charge is recorded —
 including by a storefront that creates orders itself — keeps no `paymentState`. With manual capture
 none is written. `Paid` also requires the order's charges on payments that carry the connector
-binding to cover its gross total; short coverage leaves it unset with a warning
-(`order-subscriber/src/guard.ts:249-270`). See `host-integration.md` §5.3 and §5.5.
+binding, and have no refund or cancellation recorded on them, to cover its gross total; short
+coverage leaves it unset with a warning
+(`order-subscriber/src/guard.ts:279-302`). See `host-integration.md` §5.3 and §5.5.
 
 ### Express Checkout (Apple Pay / Google Pay)
 
 Observable result as above; the PaymentIntent has no shipping
-(`processor/src/services/stripe-payment.service.ts:1511`). `ALLOWED_ORIGINS` matters only when the
+(`processor/src/services/stripe-payment.service.ts:1529`). `ALLOWED_ORIGINS` matters only when the
 enabler runs Express without a session (`host-integration.md` §1, path F). A duplicate wallet
 `confirm` is ignored and a repeated `GET /payments` on an unchanged cart reuses the open
 PaymentIntent instead of charging twice.
@@ -183,19 +184,19 @@ Blik (a Polish payment method) requires the PaymentIntent to exist **before** th
 **No rule switches it on.** A `eur` cart is offered bank transfer only when **all** of these hold
 (Stripe imposes them and omits the method with no error when one fails) (`processor/README.md:671-690`):
 
-- A **customer must be attached** to the PaymentIntent. Guest carts do not get the rail; Stripe accepts and discards the options rather than erroring. The processor attaches one only for a cart with a `customerId` whose commercetools customer already carries the Stripe customer id (`processor/src/services/stripe-payment.service.ts:843`, `:1495-1499`); the enabler's setup call `GET /customer/session` creates and stores that id for a logged-in shopper (`stripe-payment.service.ts:655-692`). Express attaches the customer only when its setup resolved one (`x-express-customer-session`, `stripe-payment.service.ts:1403-1408`).
+- A **customer must be attached** to the PaymentIntent. Guest carts do not get the rail; Stripe accepts and discards the options rather than erroring. The processor attaches one only for a cart with a `customerId` whose commercetools customer already carries the Stripe customer id (`processor/src/services/stripe-payment.service.ts:861`, `:1513-1517`); the enabler's setup call `GET /customer/session` creates and stores that id for a logged-in shopper (`stripe-payment.service.ts:673-710`). Express attaches the customer only when its setup resolved one (`x-express-customer-session`, `stripe-payment.service.ts:1421-1426`).
 - **`setup_future_usage` must be absent.** Stripe removes `customer_balance` from `payment_method_types` when the method cannot be saved, with no error and no warning — so enabling saved payment methods (`STRIPE_SAVED_PAYMENT_METHODS_CONFIG`) or `STRIPE_CAPTURE_METHOD=manual` suppresses the tab.
 - **Bank transfer activated** in the Stripe Dashboard's payment-method settings. Stripe states both
   this and the customer requirement: bank transfers "are not available on PaymentIntents that don't
   have an associated customer"
   (https://docs.stripe.com/payments/bank-transfers/accept-a-payment?payment-ui=elements&api-integration=paymentintents).
 
-`euBankTransferCountry` only chooses **which** of your own IBANs a EUR shopper sees — it is not an enable flag, and leaving it unset does not disable the rail: Stripe then derives the variant from the currency and defaults to an Irish IBAN. Allowed values `DE`, `FR`, `IE`, `NL` (`processor/src/mappers/bank-transfer-mapper.ts:22`, `:59-68`; `processor/src/services/stripe-payment.service.ts:1536-1540`; `processor/README.md:688-690`). Example: `{"DE":{"euBankTransferCountry":"DE"}}`.
+`euBankTransferCountry` only chooses **which** of your own IBANs a EUR shopper sees — it is not an enable flag, and leaving it unset does not disable the rail: Stripe then derives the variant from the currency and defaults to an Irish IBAN. Allowed values `DE`, `FR`, `IE`, `NL` (`processor/src/mappers/bank-transfer-mapper.ts:22`, `:59-68`; `processor/src/services/stripe-payment.service.ts:1554-1558`; `processor/README.md:688-690`). Example: `{"DE":{"euBankTransferCountry":"DE"}}`.
 
 Observable result: `Authorization/Pending` and order `Pending` until funds arrive, then `Paid`. For
 markets that set `euBankTransferCountry`, a startup warning names any where the mandate or capture
 settings will make Stripe suppress the option (`processor/src/config/config.ts:340-366`); a per-cart
-warning covers recurring carts (`stripe-payment.service.ts:835-841`, `:1030-1050`).
+warning covers recurring carts (`stripe-payment.service.ts:853-859`, `:1048-1068`).
 
 ### ACH (US bank debit, `us_bank_account`)
 
@@ -260,7 +261,7 @@ Before go-live:
 - [ ] Complete a test payment using Stripe test card `4242 4242 4242 4242` — CT payment should have a `CHARGE:SUCCESS` transaction
 - [ ] Check Stripe Dashboard — a PaymentIntent with `ct_payment_id` and `cart_id` in metadata should appear
 - [ ] Trigger a refund via `POST /operations/payment-intents/{id}` with action `refundPayment` — CT payment should gain a `REFUND` transaction
-- [ ] Stripe Dashboard → Webhooks → Recent deliveries — all events should show HTTP 200 (400 means the signing secret is wrong)
+- [ ] Stripe Dashboard → Webhooks → Recent deliveries — events should show HTTP 200 (400 means the signing secret is wrong)
 - [ ] Express Checkout buttons appear on the page (if using Express)
 - [ ] If `STRIPE_PAYMENT_FLOW=pi_first` is set: Blik appears as a payment option for eligible currency/country combinations, and the PaymentIntent is visible in Stripe Dashboard before the shopper submits the form
 - [ ] The completed test order has `paymentState: Paid` in CT — if it is unset, the `order-subscriber` is not running or its `OrderCreated` subscription is missing. This holds for automatic capture on commercetools Checkout's timing only, and only when the charge covers the order total (Section 4)
@@ -280,15 +281,15 @@ Before go-live:
 | Payment succeeds in Stripe but CT payment not updated | Webhook failing — signing secret mismatch | Same as above; also check processor logs for 400s |
 | No payment ever updates after checkout | Webhook endpoint not repointed | Check the deploy log; set `STRIPE_WEBHOOK_ID` and redeploy, or set the URL by hand |
 | CT payment stuck in `AUTHORIZATION:SUCCESS`, never moves to `CHARGE` | `payment_intent.succeeded` webhook not processed | Verify webhook health in Stripe Dashboard; check processor logs |
-| Refund processed in Stripe but CT payment has no `REFUND` transaction | `charge.refunded` webhook failed | Check Stripe Dashboard → Webhooks → logs for that event |
-| `GET /payments` answers 500 right after a payment, or Express fails on a second tap | The cart already has a PaymentIntent that succeeded or is processing while its commercetools authorization is not yet written; the processor refuses a second one (`processor/src/services/stripe-payment.service.ts:1312-1314`, `:1087-1093`) | Expected; the first payment completes through its webhook. Check the Payment before retrying |
+| Refund processed in Stripe but CT payment has no `REFUND` transaction | The `charge.refunded` event could not be recorded. Its delivery shows as failed (non-2xx) in Stripe, and Stripe retries it | Check the event's deliveries in Stripe Dashboard → Webhooks, and the processor log for `Error processing notification`. If the cause was temporary, a retry records the refund. Stripe retries for up to three days in live mode; after a longer outage, resend the event from the Stripe Dashboard (up to 15 days after it was created) or with the Stripe CLI (up to 30). If the delivery succeeded and `STRIPE_ENABLE_MULTI_OPERATIONS` is on, look in the log for `No refund to record for charge`: Stripe listed no refund, or the ones listed failed or were canceled. When Stripe does show a refund that went out, correct the payment by hand |
+| `GET /payments` answers 500 right after a payment, or Express fails on a second tap | The cart already has a PaymentIntent that succeeded or is processing while its commercetools authorization is not yet written; the processor refuses a second one (`processor/src/services/stripe-payment.service.ts:1330-1332`, `:1105-1111`) | Expected; the first payment completes through its webhook. Check the Payment before retrying |
 | Several Payments on one cart | Each attempt whose amount or configuration differed from the open one, or a PaymentIntent that was no longer confirmable | Expected; judge the newest Payment or any with `Charge/Success` (`host-integration.md` §3.10, §5.2) |
 | All payments fail at startup with auth errors | Placeholder credentials in env vars (`'stripeSecretKey'`, `'xxx'`) | Set all required env vars with real values |
 | Processor does not start | Malformed `STRIPE_PAYMENT_BEHAVIOR_RULES` | Fix the JSON |
-| `payment-launchpad-purchase-order` not found | This connector never reads this type and logs nothing when it is absent (Section 2); the message comes from another component | — |
+| `payment-launchpad-purchase-order` not found | This connector logs nothing when the type is absent (Section 2); the message comes from another component | — |
 | Bank transfer tab never appears, no error anywhere | `setup_future_usage` is set (often via `STRIPE_SAVED_PAYMENT_METHODS_CONFIG`) or `STRIPE_CAPTURE_METHOD=manual` — Stripe removes `customer_balance` from `payment_method_types` when the method cannot be saved. Also: no Stripe customer on the PaymentIntent, currency not `eur`, or bank transfer not activated in the Dashboard — **not** a missing `euBankTransferCountry`, which only pins the IBAN country | Clear `setup_future_usage` for that market. Check processor logs — the connector warns and names the reason (startup warning for markets with `euBankTransferCountry`; per-cart warning "Bank transfer options were sent but Stripe will suppress the rail") |
 | Bank transfer tab missing only for some shoppers | Those carts have no customer attached. `customer_balance` requires one; Stripe accepts and discards the options for a guest cart rather than erroring. Express without a resolved customer behaves the same | Expected. The rail is only available to signed-in shoppers |
 | Shopper sees an Irish IBAN when you expected a local one | `euBankTransferCountry` not set for that market — Stripe derives the variant from the currency and defaults to IE | Set `euBankTransferCountry` to `DE`, `FR`, `IE` or `NL` in that market's rule |
-| Order sits at `paymentState: Pending` for days | Normal for a bank transfer awaiting a wire, **or an ACH debit awaiting settlement / microdeposit verification** — or the shopper abandoned it and never completed it | Nothing to fix if the payment is in flight. If abandoned, reconcile out of band and cancel the PaymentIntent in Stripe |
+| Order sits at `paymentState: Pending` for days | Normal for a bank transfer awaiting a wire, **or an ACH debit awaiting settlement / microdeposit verification** — or the shopper abandoned it and never completed it; or the money arrived and the processor did not write `Paid`: a refund or cancellation is recorded on the payment (warning "the settling payment was refunded or canceled"), the payment could not be read in three attempts (warning "the settling payment could not be read, needs manual review"), or the settled amount does not cover the order (warning "the settled amount does not cover the order gross total") | Nothing to fix if the payment is in flight. If abandoned, reconcile out of band and cancel the PaymentIntent in Stripe. If the money arrived, check in Stripe what is held, and set `Paid` by hand only if it covers the order |
 | Orders have no `paymentState` at all | `order-subscriber` not deployed, missing its `CTP_*` configuration, or its `OrderCreated` subscription absent; or `PAYMENT_INTERFACE` changed from `checkout-stripe` | Check the app is running and that the subscription exists in Merchant Center; restore `checkout-stripe` |
-| An order paid by card has no `paymentState` | Order created before `Charge/Success` was recorded (not Checkout's timing); manual capture; or the charges do not cover the order's gross total (warning "settled charges do not cover the order gross total") — counting only payments that carry the connector binding, so another payment of the order with a settled charge but no binding is left out (logged as "Charge/Success ignored: its payment does not carry the connector binding", with those payments' ids) | `host-integration.md` §5.3; set it yourself, or create the order after the charge. A coverage warning needs manual review: either the money taken in the order's currency is less than the order total (a charge in another currency is not summed), or part of it is on a payment without the connector binding, which the warning above identifies |
+| An order paid by card has no `paymentState` | Order created before `Charge/Success` was recorded (not Checkout's timing); manual capture; or the charges do not cover the order's gross total (warning "settled charges do not cover the order gross total") — counting only payments that carry the connector binding, so another payment of the order with a settled charge but no binding is left out (logged as "Charge/Success ignored: its payment does not carry the connector binding", with those payments' ids); or the payment was refunded, even partially, or canceled after its charge, before the order was evaluated (warning "its payment was refunded or canceled", with `revertedPaymentIds`; no warning when another payment of ours awaits capture); or its authorization was canceled without a charge (info, no ids) | `host-integration.md` §5.3; set it yourself, or create the order after the charge. A coverage warning needs manual review: either the money taken in the order's currency is less than the order total (a charge in another currency is not summed), or part of it is on a payment without the connector binding, which the warning above identifies. A refund warning needs the same review: check in Stripe what is still held before setting `Paid` |

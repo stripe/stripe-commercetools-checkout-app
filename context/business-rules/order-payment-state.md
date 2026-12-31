@@ -38,10 +38,10 @@ responsibility to use Subscriptions to monitor payment outcomes and react accord
 **Invariant:** if neither a merchant process nor this connector writes it, `paymentState` stays
 unset (`null`) forever, regardless of what the Payment's transactions say.
 
-**Implementation:** `processor/src/services/stripe-payment.service.ts:2297-2420` →
-`reflectOrderPaymentStateBestEffort()`; the write itself is `postOrderPaymentState()` (`:2618-2633`,
-action at `:2629`). The write uses raw `paymentSDK.ctAPI.client.orders()`.
-The order-subscriber writes the same action (`order-subscriber/src/clients/order.client.ts:247-258`).
+**Implementation:** `processor/src/services/stripe-payment.service.ts:2315-2424` →
+`reflectOrderPaymentStateBestEffort()`; the write itself is `postOrderPaymentState()` (`:2711-2726`,
+action at `:2722`). The write uses raw `paymentSDK.ctAPI.client.orders()`.
+The order-subscriber writes the same action (`order-subscriber/src/clients/order.client.ts:287-298`).
 
 ---
 
@@ -66,8 +66,8 @@ the webhook can close the loop.
 `paymentState` written to a terminal state by the processor — `writeOrderPaymentState` is reached with a
 non-`Pending` target only after `connectorOwnsOrderPaymentState()` returns `true`.
 
-**Implementation:** `processor/src/services/stripe-payment.service.ts:2505-2516` →
-`connectorOwnsOrderPaymentState()`; applied at `:2338-2353`. Signal 2 depends on the call order in
+**Implementation:** `processor/src/services/stripe-payment.service.ts:2509-2520` →
+`connectorOwnsOrderPaymentState()`; applied at `:2356-2371`. Signal 2 depends on the call order in
 Rule 8.
 
 ---
@@ -93,9 +93,9 @@ also be booked is the narrower question, and there the answer is still bank-tran
 axis must never be routed through that predicate, and the transaction axis must never skip it. In
 the `requires_action` case the reflection call is unconditional and precedes the predicate.
 
-**Implementation:** `processor/src/routes/stripe-payment.route.ts:283-334` — the
-`reflectOrderPaymentStateBestEffort()` call (`:325`) sits **above** the
-`if (!isBankTransferNextAction(...))` guard (`:327`) in the merged
+**Implementation:** `processor/src/routes/stripe-payment.route.ts` — the
+`reflectOrderPaymentStateBestEffort()` call sits **above** the
+`if (!isBankTransferNextAction(...))` guard in the merged
 `requires_action`/`partially_funded` case. Predicate: `processor/src/utils.ts:84-87`.
 
 ---
@@ -109,7 +109,7 @@ decision is made.
 | --- | --- | --- | --- |
 | unset | ✅ | ✅ | ✅ |
 | `Pending` | ❌ no-op | ✅ | ✅ |
-| `Failed` | ❌ | ✅ late settlement wins | ❌ no-op |
+| `Failed` | ❌ | ✅ allowed here; on the webhook route Rule 2 normally refuses it first | ❌ no-op |
 | `Paid` | ❌ | ❌ no-op | ❌ **never downgraded** |
 
 **Why:** Stripe guarantees neither ordering nor exactly-once delivery, and redelivers for up to three
@@ -117,8 +117,13 @@ days. Three cells carry the weight:
 
 - **`Paid` → `Failed` is refused.** Stripe emits `payment_intent.payment_failed` when a shopper's
   first card attempt is declined and a later attempt succeeds on the *same* PaymentIntent.
-- **`Failed` → `Paid` is allowed.** A bank transfer whose instructions expired can still be funded if
-  the wire was already in flight. Money is the fact; the timeout was a prediction.
+- **`Failed` → `Paid` is allowed, but the webhook route normally does not reach it.** A bank transfer
+  whose instructions expired can still be funded if the wire was already in flight. Money is the fact;
+  the timeout was a prediction. This function only allows the move. On the webhook route the ownership
+  check of Rule 2 normally refuses it first, after a `payment_failed` as well as after a `canceled`:
+  both turn the `Authorization/Pending` into `Failure`, so neither ownership signal is left. The order
+  stays `Failed`, with an info log (`Order paymentState not owned by the connector`), and **needs a
+  manual `Paid`**.
 - **`Pending` only onto an unset order** — it is the weakest state and must never overwrite a
   resolved one. This is also why `Pending` needs no ownership check. A `requires_action` redelivered
   after settlement therefore cannot move a resolved order back to pending.
@@ -128,16 +133,12 @@ The diagonal (`current === target`) is a no-op so a redelivered event issues no 
 
 **Invariant:** pure and total — no I/O, no clock, no `Stripe.Event`. `shouldTransitionOrderPaymentState('Paid', t)`
 is `false` for every `t`; `(current, 'Pending')` is `true` only when `current` is falsy; `(x, x)` is
-`false`. A write that loses a 409 is re-decided from a fresh read, **never** a replay of the original
-body: the processor re-applies this guard against the freshly fetched order, and the order-subscriber
-re-resolves the whole write (guard and target) from a fresh read.
+`false`. A write that loses a 409 is re-decided from a fresh read of the order, **never** a replay of
+the original body.
 
-**Implementation:** `processor/src/utils.ts:154-159` → `shouldTransitionOrderPaymentState()` (diagonal
-`:155`, `Paid` row `:156`, `Pending` column `:157`); applied at
-`processor/src/services/stripe-payment.service.ts:2328-2336`; re-applied in `writeOrderPaymentState()`
-after a `ConcurrentModification` (`:2575-2616`, re-check `:2592-2606`). Order-subscriber equivalent:
-`order-subscriber/src/clients/order.client.ts:223-245` re-calls `resolveOrderForWrite()` on a 409
-(`:228-238`).
+**Implementation:** `processor/src/utils.ts:155-160` → `shouldTransitionOrderPaymentState()` (diagonal
+`:156`, `Paid` row `:157`, `Pending` column `:158`); applied at
+`processor/src/services/stripe-payment.service.ts:2346-2354`.
 
 ---
 
@@ -149,9 +150,10 @@ a state, and writes it — but only when `paymentState` is unset.
 
 | At the moment the order is created | → `paymentState` |
 | --- | --- |
-| any of our payments **carrying the connector binding** has a `Charge/Success` **and the order's bound charges cover its gross total** (Rules 7, 9) | `Paid` |
-| any of our bound payments has a `Charge/Success` but the bound charges do **not** cover the gross | **nothing written** — manual review (Rule 9) |
-| else, any of our **bound** payments has an `Authorization/Pending` | `Pending` |
+| any of our payments **carrying the connector binding and not refunded or canceled** has a `Charge/Success` **and the charges of the order's payments of that kind cover its gross total** (Rules 7, 9) | `Paid` |
+| any of our payments of that kind has a `Charge/Success` but those charges do **not** cover the gross | **nothing written** — manual review (Rule 9) |
+| else, any of our **bound** payments that was not refunded or canceled has an `Authorization/Pending` | `Pending` |
+| else, a payment of ours was refunded, or canceled after its charge | **nothing written** — warn, manual review; info when another payment of ours is authorized and awaits capture (Rule 9) |
 | else (`Authorization/Success` with no charge — manual capture) | **nothing written** |
 | else (only failures, no transactions, unexpanded, or only unbound payments) | **nothing written**; an ignored unbound `Charge/Success` is logged at warn |
 
@@ -166,7 +168,7 @@ on `OrderCreated`, by which point the order provably exists and the payment is r
 **The read must be fresh, never the message payload.** The Pub/Sub snapshot's `paymentState` is always
 empty on `OrderCreated`, but between the message and now the webhook path may already have written
 `Paid`; guarding against the payload would see empty and overwrite a real state
-(`order-subscriber/src/clients/order.client.ts:23-38`). The decoded message type carries no
+(`order-subscriber/src/clients/order.client.ts:24-39`). The decoded message type carries no
 `paymentState` at all (`order-subscriber/src/validators/message.validator.ts:4-8`) and `classify()`
 returns only an order id (`:37-40`).
 
@@ -185,11 +187,11 @@ there is no matrix to drift, only "what is true right now". Both race directions
 if the processor writes first the subscriber finds the field occupied and skips; if the subscriber
 writes `Paid` and `succeeded` arrives later, Rule 5 sees `Paid → Paid` and no-ops.
 
-**Implementation:** `order-subscriber/src/guard.ts:249-270` → `resolveTargetPaymentState()` (what is
-true; `Paid` precedence `:264-266`, `Pending` `:268`, manual capture `:269`) and `:26` →
-`shouldWritePending()` (is the field free); applied in `order-subscriber/src/clients/order.client.ts:43-126`
-→ `resolveOrderForWrite()` — fresh read with payments expanded `:46-50`, guard `:64-70`, then the
-`paymentInterface` filter `:72-79` (Rule 7), so a sibling connector's rail can never decide our write.
+**Implementation:** `order-subscriber/src/guard.ts:279-302` → `resolveTargetPaymentState()` (what is
+true: `Paid` first, then `Pending`, then nothing) and `:26` →
+`shouldWritePending()` (is the field free); applied in `order-subscriber/src/clients/order.client.ts:44-106`
+→ `resolveOrderForWrite()` — fresh read with payments expanded `:47-51`, guard `:65-71`, then the
+`paymentInterface` filter `:73-80` (Rule 7), so a sibling connector's rail can never decide our write.
 
 At `OrderCreated`, by rail:
 
@@ -212,7 +214,7 @@ processor marks `Failed` via `payment_intent.payment_failed`, consistent with th
 
 **`paymentMethodInfo.method` is filled for asynchronous rails too:** the service resolves the type
 from the PaymentIntent's `payment_method` and passes it in, generically for every rail rather than for
-bank transfer alone (`processor/src/services/stripe-payment.service.ts:2005-2029`). An unresolved
+bank transfer alone (`processor/src/services/stripe-payment.service.ts:2023-2047`). An unresolved
 method stays `undefined` rather than `''`.
 
 ---
@@ -224,20 +226,22 @@ method stays `undefined` rather than `''`.
 carry the connector binding; an order with none of them is skipped. Coverage for `Paid` is the one
 exception — it is summed over **every** expanded payment of the order that carries the connector
 binding, whatever its interface (Rule 9); a payment without the binding counts neither for
-involvement, nor for coverage, nor for `Pending`.
+involvement, nor for coverage, nor for `Pending`. The same holds for a bound payment that was refunded
+or canceled (`paymentWasReverted`): our refunded payment gives no involvement even when a sibling
+connector's charge covers the order.
 
 **Why:** `OrderCreated` is delivered for every order in the project, including other connectors' and
 hand-made ones (`order-subscriber/src/constants.ts:25-38`). Returning all matches rather than the first
 is deliberate: a retried checkout leaves several payments on one order, and `payments[0]` would judge
-the order by whichever attempt happens to be first (`order.client.ts:177-188`).
+the order by whichever attempt happens to be first (`order.client.ts:217-228`).
 
 **Invariant:** `resolveTargetPaymentState` receives the interface-filtered set as `ourPayments`, an empty
 filtered set returns without writing, and a sibling connector's charge with no charge of ours writes
 nothing.
 
-**Implementation:** `order-subscriber/src/clients/order.client.ts:72-79` (filter and skip), `:189-192`
-(`ourPayments`), `:203-204` (`allExpandedPayments`, coverage only, filtered by the binding in
-`order-subscriber/src/guard.ts:249-270`); constant
+**Implementation:** `order-subscriber/src/clients/order.client.ts:73-80` (filter and skip), `:229-232`
+(`ourPayments`), `:243-244` (`allExpandedPayments`, coverage only, filtered by the binding in
+`order-subscriber/src/guard.ts:279-302`); constant
 `order-subscriber/src/constants.ts:39`.
 
 ---
@@ -249,12 +253,12 @@ nothing.
 
 **Why:** ownership signal 2 (Rule 2) reads the `Authorization/Pending` that `processStripeEvent()` →
 `transitionPendingAuthorizationToSuccess()` flips to `Success` on `payment_intent.succeeded`
-(`processor/src/routes/stripe-payment.route.ts:264-270`; `stripe-payment.service.ts:2500-2503`).
+(`processor/src/routes/stripe-payment.route.ts`; `stripe-payment.service.ts:2504-2507`).
 
 **Invariant:** in each case block of the webhook route, the reflection call precedes `processStripeEvent`.
 
-**Implementation:** `processor/src/routes/stripe-payment.route.ts:271-272` (`succeeded`/`charge.succeeded`),
-`:280-281` (`processing`/`canceled`/`payment_failed`), `:325-332` (`requires_action`/`partially_funded`).
+**Implementation:** `processor/src/routes/stripe-payment.route.ts` (`succeeded`/`charge.succeeded`),
+(`processing`/`canceled`/`payment_failed`), (`requires_action`/`partially_funded`).
 
 ---
 
@@ -267,30 +271,49 @@ payments that carry the connector binding**. A `Charge/Success` on an unbound pa
 for involvement nor for coverage, and is logged (`Charge/Success ignored: its payment does not carry
 the connector binding`) after the decision — at warn only when nothing is written (manual review), at
 info when `Paid` or `Pending` is written anyway. A split tender whose other leg is unbound is left
-unwritten (manual review). The settled amount is sourced differently per writer:
+unwritten (manual review).
+
+**Refunded or canceled payments do not count.** A bound payment with a `Refund` or a
+`CancelAuthorization` in `Success` or `Pending` (`paymentWasReverted`) is left out whole, partial
+refunds included; nothing is subtracted.
+
+The settled amount is sourced differently per writer:
 
 - **Processor (async rails, settlement webhook):** our leg is the settling PaymentIntent's
   `amount_received` (the route reflects **before** our `Charge/Success` is persisted, Rule 8), plus the
-  persisted `Charge/Success` of the order's **other** payments that carry the binding.
+  persisted `Charge/Success` of the order's **other** payments that carry the binding and were not
+  refunded or canceled. `amount_received` does not drop after a refund, so the processor first reads our
+  own payment: if it was refunded or canceled, or the read fails three times, `Paid` is not written.
 - **Order-subscriber (`OrderCreated`):** the sum of persisted `Charge/Success` across all expanded
-  payments that carry the binding, since the charge is already written by then.
+  payments that carry the binding and were not refunded or canceled, since the charge is already written
+  by then.
 
 On undercoverage, nothing is written; the result is left for manual review. The processor warns and
 returns; the subscriber logs at **warn** — distinct from the manual-capture case, which logs at info.
 The warning does not always mean money is missing: part of it may be on an unbound payment of the
-order, which the `Charge/Success ignored` line above names. `Pending` is never gated by coverage.
+order, which the `Charge/Success ignored` line above names.
+
+When the reason is a refund or a cancellation, the warning says so and carries `revertedPaymentIds`: the
+subscriber logs `Order paymentState not written: its payment was refunded or canceled` when a payment
+of ours was refunded, or canceled after its charge, and no other of ours holds a charge or awaits
+capture, and the processor `Order paymentState not written to Paid: the settling payment was refunded or
+canceled`. An undercoverage warning also lists the ids of the payments it left out because they were
+refunded, or canceled after their charge; one with only a canceled authorization is not listed.
+`Pending` is never gated by coverage.
 
 **Why:** the comparison is tax-inclusive because Stripe charges tax-inclusive.
 
 **Invariant:** `amountCoversOrderTotal(settled, settledCurrency, gross)` — same currency **and**
 `settled >= gross` — gates every `Paid` write.
 
-**Implementation:** pure rule `processor/src/utils.ts:241-247` and `order-subscriber/src/guard.ts:88-94`;
-binding `processor/src/utils.ts:217-230` and `order-subscriber/src/guard.ts:122-135`.
-Processor sourcing and gate: `processor/src/services/stripe-payment.service.ts:2355-2402`, other
-payments `:2536-2564` (`sumOtherPaymentsCharges`, bound payments only). Subscriber sourcing:
-`order-subscriber/src/guard.ts:144-181` (`sumSuccessfulCharges`, `chargesCoverOrderTotal`), gate
-`:249-270`; gross and logging `order-subscriber/src/clients/order.client.ts:83-126`, binding warning `:146-175`.
+**Implementation:** pure rule `processor/src/utils.ts:266-272` and `order-subscriber/src/guard.ts:88-94`;
+binding `processor/src/utils.ts:218-231` and `order-subscriber/src/guard.ts:122-135`;
+`paymentWasReverted` in the same two files.
+Processor sourcing and gate: `processor/src/services/stripe-payment.service.ts:2373-2406`, other
+payments `:2625-2657` (`sumOtherPaymentsCharges`, bound payments that were not refunded or canceled).
+Subscriber sourcing: `order-subscriber/src/guard.ts:168-206` (`sumSuccessfulCharges`,
+`chargesCoverOrderTotal`), gate `:279-302`; gross and logging
+`order-subscriber/src/clients/order.client.ts:84-106`, binding warning `:186-215`.
 
 ---
 
@@ -305,8 +328,10 @@ returns normally.
 only read a constant map and return, and the body is a single `try` whose `catch` neither throws nor
 rethrows.
 
-**Implementation:** `processor/src/services/stripe-payment.service.ts:2297-2420` (`try` `:2303`, `catch`
-`:2405-2419`); the coverage guard's fetch errors land in the same `catch` (`:2381-2385`).
+**Implementation:** `processor/src/services/stripe-payment.service.ts:2315-2424` (`try` `:2321`, `catch`
+`:2409-2423`). For the read of our own payment before `Paid`, `readOwnPaymentForPaidWrite` catches a
+failure, tries three times, logs its own warning with the order and payment ids, and returns without a
+payment.
 
 ---
 
@@ -331,7 +356,7 @@ Processor path, by event:
 | --- | --- | --- |
 | `payment_intent.requires_action` | `Pending` | all methods; retry on order-not-yet-created |
 | `payment_intent.processing` | `Pending` | all methods |
-| `payment_intent.succeeded` | `Paid` | ownership required (Rule 2) **and coverage (Rule 9)** |
+| `payment_intent.succeeded` | `Paid` | ownership required (Rule 2), **our payment not refunded or canceled, and coverage (Rule 9)** |
 | `payment_intent.payment_failed` | `Failed` | ownership required |
 | `payment_intent.canceled` | `Failed` | ownership required |
 | `payment_intent.partially_funded` | — *(no write)* | still pending; order already says so |
@@ -360,7 +385,6 @@ have method-specific code at all.
 | Boleto | async, days | `requires_action` → `succeeded` | `Pending` → `Paid` |
 | Blik | sync, 60 s window | `requires_action` (`blik_authorize`) → `succeeded` | `Pending` → `Paid` |
 | ACH (`us_bank_account`) | async, days | success→`succeeded`; indefinite→`processing`; microdeposits→`requires_action`(`verify_with_microdeposits`)→verify→`processing`→`succeeded`; async fail (`insufficient_funds`/`no_account`)→`payment_failed`; sync reject (`charge_exceeds_source_limit`)→confirm rejected | `Pending`→`Paid`; async fail→**`Failed`** (order exists); sync reject→**no order** (cart Active) |
-| Redirect methods (iDEAL, Klarna, P24…) | mostly sync | `requires_action` (`redirect_to_url`) → `succeeded` | `Pending` → `Paid` |
 | Wallets (Apple/Google Pay, Express) | sync | `succeeded` | **`Paid` via the order-subscriber** (same path as a card) |
 | Pix / voucher / QR rails | async | `requires_action` → `succeeded`/expiry | `Pending` → `Paid`/`Failed` |
 
@@ -372,8 +396,9 @@ have method-specific code at all.
   carries three members, and the narrowness is the contract: every member is derivable from a Stripe
   event with no merchant policy input. `BalanceDue` is indistinguishable from the unset state Rule 2
   preserves. The subscriber writes only `Paid` and `Pending` (`order-subscriber/src/guard.ts:49`).
-- **Refunds and disputes do not touch the order.** They remain a Payment-transaction concern
-  (`refunds-reversals.md`).
+- **Refunds and disputes do not change a state already written.** A refund after `Paid` changes nothing;
+  it remains a Payment-transaction concern (`refunds-reversals.md`). A refund recorded **before** the
+  `Paid` decision keeps its payment from counting (Rule 9).
 - **`orderState` is never written** — only `paymentState`. Order lifecycle (`Open`/`Complete`) and
   `shipmentState` stay entirely the merchant's.
 - **The order is never created.** See Rule 1.

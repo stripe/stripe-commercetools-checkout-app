@@ -430,3 +430,114 @@ describe('resolveOrderForWrite — gross-total wiring and the coverage decision'
     expect(log.warn).not.toHaveBeenCalled();
   });
 });
+
+describe('resolveOrderForWrite — refunded and canceled payments', () => {
+  const REVERTED_WARNING = 'Order paymentState not written: its payment was refunded or canceled';
+  const UNDERCOVERED_WARNING = 'Order paymentState not written: settled charges do not cover the order gross total';
+  const NOTHING_FOLLOWS = 'No payment state follows from these transactions — leaving it to the merchant process';
+  const refunded = (centAmount: number): PaymentSpec => ({
+    transactions: [
+      chargeSuccess(centAmount),
+      { type: 'Refund', state: 'Success', amount: { centAmount, currencyCode: 'USD' } },
+    ],
+  });
+
+  beforeEach(() => {
+    jest.spyOn(log, 'info').mockImplementation(() => undefined);
+    jest.spyOn(log, 'warn').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    (apiRoot.orders as jest.Mock).mockReset();
+  });
+
+  test('a refunded payment is logged as refunded or canceled, not as possible cross-cart binding', async () => {
+    arrangeOrderGet(anOrder({ payments: [refunded(50000)] }));
+
+    expect(await resolveOrderForWrite('order-1')).toBeUndefined();
+
+    expect(log.warn).toHaveBeenCalledTimes(1);
+    expect(log.warn).toHaveBeenCalledWith(
+      REVERTED_WARNING,
+      expect.objectContaining({ orderId: 'order-1', revertedPaymentIds: ['pay-0'] }),
+    );
+  });
+
+  test('an undercovered order names the refunded payment in the warning', async () => {
+    arrangeOrderGet(anOrder({ payments: [refunded(25000), { transactions: [chargeSuccess(25000)] }] }));
+
+    expect(await resolveOrderForWrite('order-1')).toBeUndefined();
+
+    expect(log.warn).toHaveBeenCalledTimes(1);
+    expect(log.warn).toHaveBeenCalledWith(
+      UNDERCOVERED_WARNING,
+      expect.objectContaining({ revertedPaymentIds: ['pay-0'] }),
+    );
+  });
+
+  test('a canceled authorization states its own reason, not manual capture', async () => {
+    arrangeOrderGet(
+      anOrder({
+        payments: [
+          {
+            transactions: [
+              { type: 'Authorization', state: 'Success' },
+              { type: 'CancelAuthorization', state: 'Success' },
+            ],
+          },
+        ],
+      }),
+    );
+
+    expect(await resolveOrderForWrite('order-1')).toBeUndefined();
+
+    expect(log.warn).not.toHaveBeenCalled();
+    expect(log.info).toHaveBeenCalledWith(
+      NOTHING_FOLLOWS,
+      expect.objectContaining({ reason: 'authorization canceled — no money is held or awaited' }),
+    );
+  });
+
+  // The charge write can be lost while the refund's is not: the refund still has to be reported.
+  test('a refund without a recorded charge is still warned about, with the payment id', async () => {
+    arrangeOrderGet(
+      anOrder({
+        payments: [
+          {
+            transactions: [
+              { type: 'Authorization', state: 'Success' },
+              { type: 'Refund', state: 'Success', amount: { centAmount: 50000, currencyCode: 'USD' } },
+            ],
+          },
+        ],
+      }),
+    );
+
+    expect(await resolveOrderForWrite('order-1')).toBeUndefined();
+    expect(log.warn).toHaveBeenCalledWith(
+      REVERTED_WARNING,
+      expect.objectContaining({ revertedPaymentIds: ['pay-0'] }),
+    );
+  });
+
+  test('a refunded attempt beside an authorization awaiting capture stays routine manual capture', async () => {
+    arrangeOrderGet(
+      anOrder({ payments: [refunded(50000), { transactions: [{ type: 'Authorization', state: 'Success' }] }] }),
+    );
+
+    expect(await resolveOrderForWrite('order-1')).toBeUndefined();
+    expect(log.warn).not.toHaveBeenCalled();
+    expect(log.info).toHaveBeenCalledWith(
+      NOTHING_FOLLOWS,
+      expect.objectContaining({ reason: expect.stringContaining('manual capture') }),
+    );
+  });
+
+  test('a covered order with an older refunded attempt writes Paid without a warning', async () => {
+    arrangeOrderGet(anOrder({ payments: [refunded(50000), { transactions: [chargeSuccess(50000)] }] }));
+
+    expect(await resolveOrderForWrite('order-1')).toMatchObject({ targetPaymentState: 'Paid' });
+    expect(log.warn).not.toHaveBeenCalled();
+  });
+});

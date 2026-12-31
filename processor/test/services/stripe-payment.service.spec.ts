@@ -2165,9 +2165,9 @@ describe('stripe-payment.service', () => {
       expect(updatePaymentMock).not.toHaveBeenCalled();
     });
 
-    // Deliberately different from processStripeEventRefunded, which swallows. Returning 200 after
-    // failing to write this correction stops Stripe redelivering it, and the payment keeps
-    // claiming a refund that never happened — the exact divergence this method exists to close.
+    // Like processStripeEventRefunded. Returning 200 after failing to write this correction stops
+    // Stripe redelivering it, and the payment keeps claiming a refund that never happened — the
+    // exact divergence this method exists to close.
     test('re-throws when the commercetools write fails', async () => {
       jest.spyOn(DefaultPaymentService.prototype, 'updatePayment').mockImplementation(() => {
         throw new Error('ConcurrentModification');
@@ -3597,14 +3597,14 @@ describe('stripe-payment.service', () => {
   });
 
   describe('method processStripeEventRefunded - error handling', () => {
-    test('should handle processStripeEventRefunded error gracefully', async () => {
+    test('should log and re-throw a processStripeEventRefunded error, so Stripe retries', async () => {
       const mockEvent: Stripe.Event = mockEvent__charge_refund_captured;
 
       jest.spyOn(StripeEventConverter.prototype, 'convert').mockImplementation(() => {
         throw new Error('Conversion error');
       });
 
-      await stripePaymentService.processStripeEventRefunded(mockEvent);
+      await expect(stripePaymentService.processStripeEventRefunded(mockEvent)).rejects.toThrow('Conversion error');
       expect(Logger.log.error).toHaveBeenCalled();
     });
   });
@@ -4660,30 +4660,34 @@ describe('stripe-payment.service', () => {
 
   describe('error logging never leaks the Stripe error object', () => {
     // One probe per site. Reverting any of these to `{ error: e }` must turn a test red.
-    test.each([['processStripeEvent'], ['processStripeEventRefunded'], ['processStripeEventMultipleCaptured']])(
-      '%s logs scalars only, never the error object',
-      async (method) => {
-        const mockEvent: Stripe.Event = mockEvent__charge_updated_multicapture;
-        jest.spyOn(StripeEventConverter.prototype, 'convert').mockImplementation(() => {
-          throw makeLeakyStripeError('Conversion error');
-        });
+    // processStripeEventRefunded also re-throws; the other two swallow this event.
+    test.each([
+      ['processStripeEvent', false],
+      ['processStripeEventRefunded', true],
+      ['processStripeEventMultipleCaptured', false],
+    ])('%s logs scalars only, never the error object', async (method, rethrows) => {
+      const mockEvent: Stripe.Event = mockEvent__charge_updated_multicapture;
+      jest.spyOn(StripeEventConverter.prototype, 'convert').mockImplementation(() => {
+        throw makeLeakyStripeError('Conversion error');
+      });
 
-        await (stripePaymentService as unknown as Record<string, (e: Stripe.Event) => Promise<void>>)[method](
-          mockEvent,
-        );
+      const run = (stripePaymentService as unknown as Record<string, (e: Stripe.Event) => Promise<void>>)[method](
+        mockEvent,
+      );
+      if (rethrows) await expect(run).rejects.toThrow('Conversion error');
+      else await run;
 
-        const text = loggedText(Logger.log.error);
-        expectNoSecrets(text);
+      const text = loggedText(Logger.log.error);
+      expectNoSecrets(text);
 
-        // Not merely redacted — strictly more diagnostic than before. The old call logged neither
-        // the message (non-enumerable on Error) nor any event identity at all.
-        expect(text).toContain('Conversion error');
-        expect(text).toContain('StripeInvalidRequestError');
-        expect(text).toContain('resource_missing');
-        expect(text).toContain(mockEvent.id);
-        expect(text).toContain(mockEvent.type);
-      },
-    );
+      // Not merely redacted — strictly more diagnostic than before. The old call logged neither
+      // the message (non-enumerable on Error) nor any event identity at all.
+      expect(text).toContain('Conversion error');
+      expect(text).toContain('StripeInvalidRequestError');
+      expect(text).toContain('resource_missing');
+      expect(text).toContain(mockEvent.id);
+      expect(text).toContain(mockEvent.type);
+    });
 
     // Covers the fallback arm of `err.type ?? err.name` and `err.statusCode ?? err.httpErrorStatus`.
     // This is not a hypothetical shape: wrapStripeError returns the original error untouched when
@@ -4913,6 +4917,20 @@ describe('stripe-payment.service', () => {
   describe('method reflectOrderPaymentStateBestEffort', () => {
     const BT_PAYMENT_ID = 'ct_payment_bt_11111';
 
+    // The PAID path reads our own payment before coverage. By default it is what an async rail
+    // leaves before its settlement is booked: an Authorization/Pending, no refund. Without this default
+    // the read would fail, and every "does not write Paid" test below would pass for that reason alone.
+    beforeEach(() => {
+      jest.spyOn(DefaultPaymentService.prototype, 'getPayment').mockImplementation(
+        async ({ id }) =>
+          ({
+            ...mockGetPaymentResult,
+            id,
+            transactions: [{ type: 'Authorization', state: 'Pending', amount: mockGetPaymentResult.amountPlanned }],
+          }) as unknown as typeof mockGetPaymentResult,
+      );
+    });
+
     /**
      * Builds an event of `type` on a PaymentIntent that ACTUALLY CARRIES `metadata.ct_payment_id`.
      *
@@ -5039,9 +5057,10 @@ describe('stripe-payment.service', () => {
       expect(post).toHaveBeenCalledWith({
         body: { version: 7, actions: [{ action: 'changePaymentState', paymentState: OrderPaymentState.PAID }] },
       });
-      // Ownership was settled by the order's own state, and the coverage guard reads the settled amount
-      // from the event (not persisted transactions), so no payment lookup is needed.
-      expect(getPayment).not.toHaveBeenCalled();
+      // Ownership was settled by the order's own state and the settled amount comes from the event. The one
+      // read is of our own payment, to see whether it was refunded or canceled.
+      expect(getPayment).toHaveBeenCalledTimes(1);
+      expect(getPayment).toHaveBeenCalledWith({ id: 'pi_11111' });
     });
 
     // Race recovery. If the Pending write lost the creation race, the order is unset at settlement
@@ -5408,7 +5427,7 @@ describe('stripe-payment.service', () => {
           },
         }),
       );
-      // Only the sibling is fetched; it carries a Charge/Success of 3200 MXN, and the connector binding a
+      // The sibling carries a Charge/Success of 3200 MXN, and the connector binding a
       // sibling connector's payment has: created by its own API client, with its PSP reference.
       const getPayment = jest.spyOn(DefaultPaymentService.prototype, 'getPayment').mockResolvedValue({
         ...mockGetPaymentResult,
@@ -5429,10 +5448,139 @@ describe('stripe-payment.service', () => {
       expect(post).toHaveBeenCalledWith({
         body: { version: 7, actions: [{ action: 'changePaymentState', paymentState: OrderPaymentState.PAID }] },
       });
-      // Our own payment (pi_11111) is EXCLUDED — only the sibling is fetched — so our charge is never
-      // double-counted against amount_received.
-      expect(getPayment).toHaveBeenCalledTimes(1);
-      expect(getPayment).toHaveBeenCalledWith({ id: 'sibling-pay' });
+      // Our own payment (pi_11111) is read once, for the refund check, and stays EXCLUDED from the
+      // sum: with this mock it answers a 3200 charge too, and counting it would give 16400.
+      expect(getPayment.mock.calls.map(([{ id }]) => id)).toEqual(['pi_11111', 'sibling-pay']);
+    });
+
+    // ***** RELEASE GATE — refunded or canceled money on the async rail *****
+    describe('refunded and canceled payments', () => {
+      const REVERTED_WARNING = 'Order paymentState not written to Paid: the settling payment was refunded or canceled';
+      const amount = (centAmount: number) => ({
+        type: 'centPrecision',
+        centAmount,
+        currencyCode: 'MXN',
+        fractionDigits: 2,
+      });
+      const charge = (centAmount: number) => ({ type: 'Charge', state: 'Success', amount: amount(centAmount) });
+      const refund = (centAmount: number) => ({ type: 'Refund', state: 'Success', amount: amount(centAmount) });
+
+      /** An order already Pending, with our settling payment (`pi_11111`) and one sibling. */
+      const arrange = (ourTransactions: unknown[], siblingTransactions: unknown[]) => {
+        jest.spyOn(DefaultOrderService.prototype, 'getOrderByPaymentId').mockResolvedValue(
+          anOrder(OrderPaymentState.PENDING, {
+            paymentInfo: {
+              payments: [
+                { id: 'pi_11111', typeId: 'payment' },
+                { id: 'sibling-pay', typeId: 'payment' },
+              ],
+            },
+          }),
+        );
+        jest.spyOn(DefaultPaymentService.prototype, 'getPayment').mockImplementation(
+          async ({ id }) =>
+            ({
+              ...mockGetPaymentResult,
+              id,
+              ...(id === 'sibling-pay' ? BOUND_SIBLING : {}),
+              transactions: id === 'sibling-pay' ? siblingTransactions : ourTransactions,
+            }) as unknown as typeof mockGetPaymentResult,
+        );
+        (Logger.log.warn as jest.Mock).mockClear();
+        return arrangeOrderWrite();
+      };
+      const awaitingFunds = [{ type: 'Authorization', state: 'Pending', amount: amount(13200) }];
+      const paidWrite = {
+        body: { version: 7, actions: [{ action: 'changePaymentState', paymentState: OrderPaymentState.PAID }] },
+      };
+
+      test('a refunded sibling payment does not count toward coverage', async () => {
+        const post = arrange(awaitingFunds, [charge(3200), refund(3200)]);
+
+        await stripePaymentService.reflectOrderPaymentStateBestEffort(succeededEvent(10000, 'mxn'));
+
+        expect(post).not.toHaveBeenCalled();
+      });
+
+      test('a refunded sibling is named in the undercoverage warning', async () => {
+        arrange(awaitingFunds, [charge(3200), refund(3200)]);
+
+        await stripePaymentService.reflectOrderPaymentStateBestEffort(succeededEvent(10000, 'mxn'));
+
+        expect(Logger.log.warn).toHaveBeenCalledWith(
+          'Order paymentState not written to Paid: the settled amount does not cover the order gross total',
+          expect.objectContaining({ otherChargesCentAmount: 0, revertedPaymentIds: ['sibling-pay'] }),
+        );
+      });
+
+      test('a late succeeded event on our refunded payment does not write Paid', async () => {
+        const post = arrange([charge(13200), refund(13200)], []);
+
+        await stripePaymentService.reflectOrderPaymentStateBestEffort(succeededEvent(13200, 'mxn'));
+
+        expect(post).not.toHaveBeenCalled();
+        expect(Logger.log.warn).toHaveBeenCalledWith(
+          REVERTED_WARNING,
+          expect.objectContaining({ orderId: 'order_11111', revertedPaymentIds: ['pi_11111'] }),
+        );
+      });
+
+      test('our refunded payment does not write Paid even when a sibling covers the order', async () => {
+        const post = arrange([charge(13200), refund(13200)], [charge(13200)]);
+
+        await stripePaymentService.reflectOrderPaymentStateBestEffort(succeededEvent(13200, 'mxn'));
+
+        expect(post).not.toHaveBeenCalled();
+      });
+
+      test('our own payment without a refund still writes Paid', async () => {
+        const post = arrange(awaitingFunds, [charge(3200)]);
+
+        await stripePaymentService.reflectOrderPaymentStateBestEffort(succeededEvent(10000, 'mxn'));
+
+        expect(post).toHaveBeenCalledWith(paidWrite);
+      });
+
+      test('a failed read of our own payment skips the Paid write and never throws', async () => {
+        const post = arrange(awaitingFunds, []);
+        // Our payment is the only one on the order, so the read that fails can only be ours.
+        jest
+          .spyOn(DefaultOrderService.prototype, 'getOrderByPaymentId')
+          .mockResolvedValue(anOrder(OrderPaymentState.PENDING));
+        jest.spyOn(DefaultPaymentService.prototype, 'getPayment').mockRejectedValue(new Error('CT unavailable'));
+
+        const delay = stubDelay();
+
+        await expect(
+          stripePaymentService.reflectOrderPaymentStateBestEffort(succeededEvent(13200, 'mxn')),
+        ).resolves.toBeUndefined();
+
+        expect(delay.mock.calls).toEqual([[500], [1500]]);
+        expect(post).not.toHaveBeenCalled();
+        // The recovery is a manual Paid, so the warning names the order.
+        expect(Logger.log.warn).toHaveBeenCalledWith(
+          'Order paymentState not written to Paid: the settling payment could not be read, needs manual review',
+          expect.objectContaining({
+            orderId: 'order_11111',
+            ctPaymentId: 'pi_11111',
+            attempts: 3,
+            errorMessage: 'CT unavailable',
+          }),
+        );
+      });
+
+      test('a transient failure reading our own payment is retried and still writes Paid', async () => {
+        const post = arrange(awaitingFunds, [charge(3200)]);
+        jest
+          .spyOn(DefaultPaymentService.prototype, 'getPayment')
+          .mockRejectedValueOnce(new Error('CT unavailable'))
+          .mockRejectedValueOnce(new Error('CT unavailable'));
+        stubDelay();
+
+        await stripePaymentService.reflectOrderPaymentStateBestEffort(succeededEvent(10000, 'mxn'));
+
+        expect(post).toHaveBeenCalledWith(paidWrite);
+      });
     });
 
     // ***** RELEASE GATE — the sibling sink on the async rail *****

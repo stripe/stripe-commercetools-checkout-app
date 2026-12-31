@@ -47,7 +47,7 @@ and `Order.paymentState` reflection. Three applications: enabler, processor, ord
 
 | Question | Document |
 | --- | --- |
-| What happens on a CT 409 conflict? | `business-rules/payment-lifecycle.md` Rule 4 |
+| What happens on a CT 409 conflict? | `reference/ct-connect-payments-sdk.md` (Optimistic Locking Pattern) |
 
 ### "What are the rules for X?"
 

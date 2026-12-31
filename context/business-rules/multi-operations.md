@@ -21,7 +21,7 @@ If `amountPlanned.centAmount` is missing from the CT payment, the capture is rej
 
 **Invariant:** `STRIPE_ENABLE_MULTI_OPERATIONS=false` means only full captures are allowed. Any request with a partial amount must be rejected — `paymentIntents.capture` is not called when `isPartialCapture` is true and the flag is off.
 
-**Implementation:** `processor/src/services/stripe-payment.service.ts:342-401` → `capturePayment()` — partial test `:353-354`, early guard on `stripeEnableMultiOperations` `:357-367`. Operation route: `POST /operations/payment-intents/:id` (`processor/src/routes/operation.route.ts:87-93`).
+**Implementation:** `processor/src/services/stripe-payment.service.ts:360-419` → `capturePayment()` — partial test `:371-372`, early guard on `stripeEnableMultiOperations` `:375-385`. Operation route: `POST /operations/payment-intents/:id` (`processor/src/routes/operation.route.ts:87-93`).
 
 ---
 
@@ -31,7 +31,7 @@ If `amountPlanned.centAmount` is missing from the CT payment, the capture is rej
 
 **Invariant:** Any partial capture must set `final_capture: false`. Only the final capture in a sequence can omit this flag (or pass `true`).
 
-**Implementation:** `processor/src/services/stripe-payment.service.ts:369-375` → `capturePayment()` — `final_capture: false` when partial and the flag is on; omitted otherwise.
+**Implementation:** `processor/src/services/stripe-payment.service.ts:387-393` → `capturePayment()` — `final_capture: false` when partial and the flag is on; omitted otherwise.
 
 ---
 
@@ -53,20 +53,20 @@ There is also a separate code path inside `processStripeEvent()` that calls `bal
 
 **Implementation:**
 
-- `processor/src/routes/stripe-payment.route.ts` (dispatch only when the flag is on)
-- `processor/src/services/stripe-payment.service.ts:2849-2901` → `processStripeEventMultipleCaptured()` (skips `:2854-2863`, delta `:2865-2872`)
-- `processor/src/services/stripe-payment.service.ts:2195-2221` → `applyMulticaptureAdjustment()`, called from `processStripeEvent()` (`:2099`) — the balance-transactions branch for multicapture-flagged PIs
+- `processor/src/routes/stripe-payment.route.ts:404-411` (dispatch only when the flag is on)
+- `processor/src/services/stripe-payment.service.ts:2966-3018` → `processStripeEventMultipleCaptured()` (skips `:2971-2980`, delta `:2982-2989`)
+- `processor/src/services/stripe-payment.service.ts:2213-2239` → `applyMulticaptureAdjustment()`, called from `processStripeEvent()` (`:2117`) — the balance-transactions branch for multicapture-flagged PIs
 
 ---
 
 ## Rule 4: Multi-refund per-refund amounts come from the webhook
 
-**What:** Per-refund CT amounts come from the asynchronous `charge.refunded` webhook handled by `processStripeEventRefunded()`, which calls `stripe.refunds.list({ charge, created: { gte: charge.created }, limit: 2 })` and uses the most recent refund object. The dispatcher selects `processStripeEventRefunded` vs `processStripeEvent` based on `STRIPE_ENABLE_MULTI_OPERATIONS`.
+**What:** Per-refund CT amounts come from the asynchronous `charge.refunded` webhook handled by `processStripeEventRefunded()`, which calls `stripe.refunds.list({ charge, created: { gte: charge.created }, limit: 2 })` and uses the first of the two listed refunds whose status is not `failed` or `canceled`. The dispatcher selects `processStripeEventRefunded` vs `processStripeEvent` based on `STRIPE_ENABLE_MULTI_OPERATIONS`.
 
 **Implementation:**
 
-- `processor/src/services/stripe-payment.service.ts:2792-2847` → `processStripeEventRefunded()` (per-refund amount via `stripe.refunds.list`)
-- Dispatcher: `processor/src/routes/stripe-payment.route.ts` selects `processStripeEventRefunded` vs `processStripeEvent` based on `stripeEnableMultiOperations`.
+- `processor/src/services/stripe-payment.service.ts:2892-2964` → `processStripeEventRefunded()` (per-refund amount via `stripe.refunds.list`)
+- Dispatcher: `processor/src/routes/stripe-payment.route.ts:395-403` selects `processStripeEventRefunded` vs `processStripeEvent` based on `stripeEnableMultiOperations`.
 
 ---
 
@@ -80,5 +80,5 @@ is (`processor/src/config/config.ts:277-287`, the flag's documentation).
 
 **Invariant:** `request_multicapture` is present iff the flag is true.
 
-**Implementation:** `processor/src/services/stripe-payment.service.ts:1512-1517`; flag
+**Implementation:** `processor/src/services/stripe-payment.service.ts:1530-1535`; flag
 `processor/src/config/config.ts:288`.

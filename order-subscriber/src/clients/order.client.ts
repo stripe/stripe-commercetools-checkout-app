@@ -3,6 +3,7 @@ import { apiRoot } from './ct.client';
 import { PAYMENT_INTERFACE } from '../constants';
 import {
   paymentCarriesConnectorBinding,
+  paymentWasReverted,
   resolveTargetPaymentState,
   shouldWritePending,
   TargetPaymentState,
@@ -90,30 +91,9 @@ export const resolveOrderForWrite = async (orderId: string): Promise<OrderForWri
   const targetPaymentState = resolveTargetPaymentState(ours, orderGrossTotal, all, PAYMENT_INTERFACE);
 
   const unboundSettledPaymentIds = logUnboundSettlements(orderId, all, targetPaymentState);
-  const transactionStates = ours.flatMap((p) => (p.transactions ?? []).map((t) => `${t.type}/${t.state}`));
 
   if (!targetPaymentState) {
-    // Two distinct ways to land here, and a log that conflated them would hide the security-relevant
-    // one. A settled charge that does NOT cover the gross is undercoverage — the payment does not pay for
-    // this order — and needs manual review; an authorization with no charge is ordinary manual capture,
-    // where the merchant is the actor. They are logged at DIFFERENT LEVELS on purpose: undercoverage
-    // is a security signal that must be alertable (WARN, matching the processor's async-rail half),
-    // manual capture is routine (INFO).
-    if (ours.some((p) => paymentCarriesConnectorBinding(p, PAYMENT_INTERFACE) && hasSettledCharge(p))) {
-      log.warn('Order paymentState not written: settled charges do not cover the order gross total', {
-        orderId,
-        transactionStates,
-        reason: 'possible cross-cart binding, needs manual review',
-        orderGrossCentAmount: orderGrossTotal.centAmount,
-        orderCurrency: orderGrossTotal.currencyCode,
-      });
-    } else if (unboundSettledPaymentIds.length === 0) {
-      log.info('No payment state follows from these transactions — leaving it to the merchant process', {
-        orderId,
-        transactionStates,
-        reason: unwrittenReason(ours),
-      });
-    }
+    logNothingWritten(orderId, ours, all, orderGrossTotal, unboundSettledPaymentIds);
     return undefined;
   }
 
@@ -126,10 +106,66 @@ export const resolveOrderForWrite = async (orderId: string): Promise<OrderForWri
 };
 
 /**
+ * Logs why no `paymentState` follows from the order's payments. Extracted from `resolveOrderForWrite` to
+ * keep that function under the cognitive complexity ceiling `connect validate` enforces.
+ */
+const logNothingWritten = (
+  orderId: string,
+  ours: readonly Payment[],
+  all: readonly Payment[],
+  orderGrossTotal: Order['totalPrice'],
+  unboundSettledPaymentIds: readonly string[],
+): void => {
+  const transactionStates = ours.flatMap((p) => (p.transactions ?? []).map((t) => `${t.type}/${t.state}`));
+
+  // Three distinct ways to land here, and a log that conflated them would hide the security-relevant
+  // ones. A settled charge that does NOT cover the gross is undercoverage — the payment does not
+  // pay for this order — and needs manual review. A payment of ours refunded, even in part, or canceled after its
+  // charge is not undercoverage, but somebody has to look at that order too. An authorization
+  // with no charge is ordinary manual capture, where the merchant is the actor — also when an earlier
+  // attempt was refunded. They are logged at DIFFERENT LEVELS on purpose: the first two must be alertable
+  // (WARN, matching the processor's async-rail half), manual capture is routine (INFO).
+  const bound = (p: Payment) => paymentCarriesConnectorBinding(p, PAYMENT_INTERFACE);
+  const gaveMoneyBack = (p: Payment) =>
+    bound(p) && paymentWasReverted(p) && (hasSettledCharge(p) || hasTransaction(p, 'Refund'));
+  const held = ours.filter((p) => bound(p) && !paymentWasReverted(p));
+  const revertedPaymentIds = all.filter(gaveMoneyBack).map((p) => p.id);
+  if (
+    ours.some(gaveMoneyBack) &&
+    !held.some((p) => hasSettledCharge(p) || hasTransaction(p, 'Authorization', 'Success'))
+  ) {
+    log.warn('Order paymentState not written: its payment was refunded or canceled', {
+      orderId,
+      revertedPaymentIds,
+      transactionStates,
+      reason: 'refunded, at least in part, or canceled before the order was evaluated, needs manual review',
+      orderGrossCentAmount: orderGrossTotal.centAmount,
+      orderCurrency: orderGrossTotal.currencyCode,
+    });
+  } else if (held.some(hasSettledCharge)) {
+    log.warn('Order paymentState not written: settled charges do not cover the order gross total', {
+      orderId,
+      transactionStates,
+      reason: 'possible cross-cart binding, needs manual review',
+      ...(revertedPaymentIds.length > 0 ? { revertedPaymentIds } : {}),
+      orderGrossCentAmount: orderGrossTotal.centAmount,
+      orderCurrency: orderGrossTotal.currencyCode,
+    });
+  } else if (unboundSettledPaymentIds.length === 0) {
+    log.info('No payment state follows from these transactions — leaving it to the merchant process', {
+      orderId,
+      transactionStates,
+      reason: unwrittenReason(ours),
+    });
+  }
+};
+
+/**
  * Why nothing was written when no settled charge is involved. Usually manual capture (an authorization
  * the merchant has not captured); but an `Authorization/Pending` on a payment WITHOUT the connector
  * binding is not ignored as "manual capture" — it was ignored because its provenance is not the
- * connector's, and the log says so.
+ * connector's, and the log says so. A canceled authorization holds and awaits nothing, so it
+ * is not "manual capture" either.
  */
 const unwrittenReason = (ours: readonly Payment[]): string =>
   ours.some(
@@ -138,10 +174,14 @@ const unwrittenReason = (ours: readonly Payment[]): string =>
       (p.transactions ?? []).some((t) => t.type === 'Authorization' && t.state === 'Pending'),
   )
     ? 'pending authorization on a payment without the connector binding (createdBy/interfaceId) — ignored, nothing written'
-    : 'authorization without a charge — manual capture, owned by the merchant process';
+    : ours.length > 0 && ours.every(paymentWasReverted)
+      ? 'authorization canceled — no money is held or awaited'
+      : 'authorization without a charge — manual capture, owned by the merchant process';
 
-const hasSettledCharge = (payment: Payment): boolean =>
-  (payment.transactions ?? []).some((t) => t.type === 'Charge' && t.state === 'Success');
+const hasTransaction = (payment: Payment, type: string, state?: string): boolean =>
+  (payment.transactions ?? []).some((t) => t.type === type && (!state || t.state === state));
+
+const hasSettledCharge = (payment: Payment): boolean => hasTransaction(payment, 'Charge', 'Success');
 
 /**
  * Logs every `Charge/Success` that `resolveTargetPaymentState` IGNORED because its payment does not carry

@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.6] - 2026-12-30
+
+### Security
+
+- A payment that was refunded, even partially, or canceled no longer counts toward marking an order `Paid`, once commercetools has recorded the refund or cancellation. Orders already marked `Paid` are not changed.
+- Behaviour change: when the refund of a `charge.refunded` webhook cannot be recorded, the connector answers with an error so that Stripe sends the event again; a repeated delivery does not record the refund twice. Failed and retried deliveries can appear in the Stripe Dashboard, and an event for a payment of another commercetools project fails on every retry.
+- **Enabler test dependency**: `parse5` is forced to `^8.1.1` through `overrides` (GHSA-wp8c-jm64-5g84, denial of service). It reaches the enabler only through `jsdom`, in the test environment, so the published bundle does not change.
+- **Processor dependency**: `minimatch` is forced to `^11.0.25` through `overrides` (GHSA-p9q2-3w37-w9wr, denial of service). It reaches the processor through `@fastify/static`; the connector's own code does not import it. No configuration or API change.
+- **Dependency updates**: `glob` is forced to `^15.0.5` under `@fastify/static` in the processor, through `overrides` (GHSA-ph72-6qx5-m2gq, GHSA-c2rc-mfgr-7g6v, GHSA-hp5p-9wvv-f553); the connector's own code does not import either package. In the enabler, `js-yaml` goes from 3.15.2 to 3.15.3 (GHSA-2xrw-5p2q-h55j), used only by the test tooling. No configuration or API change.
+
 ## [1.5.5] - 2026-12-16
 
 ### Security

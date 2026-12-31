@@ -68,7 +68,10 @@
   "overrides": {
     "path-to-regexp": "3.3.0",
     "lodash": "^4.17.23",
-    "minimatch": "^11.0.10",
+    "minimatch": "^11.0.25",
+    "@fastify/static": {
+      "glob": "^15.0.5"
+    },
     "babel-plugin-istanbul": {
       "test-exclude": "^8.0.0"
     },

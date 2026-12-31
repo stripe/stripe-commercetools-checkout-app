@@ -21,9 +21,9 @@ create, the Payment create and the cart attach are three separate calls.
 **Invariant:** Every PaymentIntent handed back to the client has a corresponding CT Payment attached to
 the cart, whose `Authorization/Initial` carries that PaymentIntent's id.
 
-**Implementation:** `processor/src/services/stripe-payment.service.ts:781-993` → `createPaymentIntentStripe()`;
-Payment draft `:930-951` (`Authorization/Initial`, `interactionId: paymentIntent.id`, `:943-950`); attach
-`:967-973`.
+**Implementation:** `processor/src/services/stripe-payment.service.ts:799-1011` → `createPaymentIntentStripe()`;
+Payment draft `:948-969` (`Authorization/Initial`, `interactionId: paymentIntent.id`, `:961-968`); attach
+`:985-991`.
 
 ---
 
@@ -43,11 +43,11 @@ this order:
 the previous state — `updatePaymentIntentStripeSuccessful` reaches no `updatePayment` until all six have
 passed.
 
-**Implementation:** `processor/src/services/stripe-payment.service.ts:1578-1701` →
-`updatePaymentIntentStripeSuccessful()`: (1) `:1603` → `assertCartReferencesPayment()` `:1717-1726`;
-(2) `:1605-1616`; (3) `:1627-1639`; (4) and (5) `:1642` → `assertPaymentIntentIdentity()` `:1743-1769`
-(`ct_payment_id` `:1749-1757`, `cart_id` `:1759-1768`); (6) `:1644-1661`. Origin cart stamp at creation
-`:1507`. The first CT write is `:1685` (async) or `:1689` (sync).
+**Implementation:** `processor/src/services/stripe-payment.service.ts:1596-1719` →
+`updatePaymentIntentStripeSuccessful()`: (1) `:1621` → `assertCartReferencesPayment()` `:1735-1744`;
+(2) `:1623-1634`; (3) `:1645-1657`; (4) and (5) `:1660` → `assertPaymentIntentIdentity()` `:1761-1787`
+(`ct_payment_id` `:1767-1775`, `cart_id` `:1777-1786`); (6) `:1662-1679`. Origin cart stamp at creation
+`:1525`. The first CT write is `:1703` (async) or `:1707` (sync).
 
 ---
 
@@ -60,15 +60,15 @@ explicit `capturePayment` call later.
 **Why:** the capture method is decided once, at PI creation, and is permanent for that transaction: an
 existing PaymentIntent is never updated to a different capture method — when a request resolves a
 different one, a new PaymentIntent is created instead. The reuse check refuses an open PaymentIntent whose
-`capture_method` differs from the one requested (`processor/src/services/stripe-payment.service.ts:1378`).
+`capture_method` differs from the one requested (`processor/src/services/stripe-payment.service.ts:1396`).
 The permanence is this connector's rule.
 
 **Invariant:** Never attempt to capture a PI created with `automatic` capture — it was already charged at confirmation.
 
 **Implementation:** `processor/src/config/config.ts:255` → `STRIPE_CAPTURE_METHOD` (default `automatic`);
 resolved per cart as `behaviorRule?.captureMethod ?? config.stripeCaptureMethod`
-(`processor/src/services/stripe-payment.service.ts:809`); written by `buildPaymentIntentCreateParams()`
-(`:1505`). The recurring path's fixed `automatic` is separate (`recurring-charges.md` Rule 9).
+(`processor/src/services/stripe-payment.service.ts:827`); written by `buildPaymentIntentCreateParams()`
+(`:1523`). The recurring path's fixed `automatic` is separate (`recurring-charges.md` Rule 9).
 
 ---
 
@@ -76,11 +76,11 @@ resolved per cart as `behaviorRule?.captureMethod ?? config.stripeCaptureMethod`
 
 **What:** CT uses optimistic locking on Payment updates. The version number must be current when sending update actions.
 
-**Why:** Concurrent webhook events or multiple captures could collide on the same CT Payment. Stale version = rejected update.
+**Why:** Concurrent webhook events or multiple captures could collide on the same CT Payment.
 
-**Invariant:** Always retrieve the latest CT Payment version before any update. Never cache the version across requests.
+**Invariant:** Never cache the version across requests.
 
-**Implementation:** `ctPaymentService.updatePayment()` and `ctPaymentService.getPayment()` are used together by call sites in `processor/src/services/stripe-payment.service.ts` (e.g. `updatePaymentIntentStripeSuccessful`, `processStripeEvent`, `processStripeEventRefunded`, `processStripeEventMultipleCaptured`). The only version-aware writes in the connector are the order writes (`:2582`, `:2608`) and the cart attach (`:967-973`); the order write retries once on a 409 (`order-payment-state.md` Rule 5).
+**Implementation:** `ctPaymentService.updatePayment()` and `ctPaymentService.getPayment()` are used together by call sites in `processor/src/services/stripe-payment.service.ts` (e.g. `updatePaymentIntentStripeSuccessful`, `processStripeEvent`, `processStripeEventRefunded`, `processStripeEventMultipleCaptured`). The only version-aware writes in the connector are the order writes (`:2675`, `:2701`) and the cart attach (`:985-991`); the order write retries once on a 409 (`order-payment-state.md` Rule 5).
 
 ---
 
@@ -92,7 +92,7 @@ resolved per cart as `behaviorRule?.captureMethod ?? config.stripeCaptureMethod`
 
 **Invariant:** Never pass shipping data to the PI when Express Checkout is active. The wallet owns the shipping address. `shipping` is set only when `expressCheckout` is false and an address exists.
 
-**Implementation:** `processor/src/services/stripe-payment.service.ts:1511` → `buildPaymentIntentCreateParams()`, checks `expressCheckout` flag; the header is read at `processor/src/routes/stripe-payment.route.ts:88-89` (`'true'` or `'1'`). The reuse match also requires shipping presence to agree (`stripe-payment.service.ts:863`, `:1381`).
+**Implementation:** `processor/src/services/stripe-payment.service.ts:1529` → `buildPaymentIntentCreateParams()`, checks `expressCheckout` flag; the header is read at `processor/src/routes/stripe-payment.route.ts:88-89` (`'true'` or `'1'`). The reuse match also requires shipping presence to agree (`stripe-payment.service.ts:881`, `:1399`).
 
 ---
 
@@ -104,7 +104,7 @@ resolved per cart as `behaviorRule?.captureMethod ?? config.stripeCaptureMethod`
 
 **Invariant:** Never pass a decimal amount to Stripe. Never divide an amount and pass the result without rounding to integer.
 
-**Implementation:** `ctCartService.getPaymentAmount()` returns centAmount; passed directly to Stripe (`processor/src/services/stripe-payment.service.ts:808`, `:1500`). Webhook amounts are taken verbatim from Stripe's integer fields (`stripeEventConverter.ts:388-414`).
+**Implementation:** `ctCartService.getPaymentAmount()` returns centAmount; passed directly to Stripe (`processor/src/services/stripe-payment.service.ts:826`, `:1518`). Webhook amounts are taken verbatim from Stripe's integer fields (`stripeEventConverter.ts:388-414`).
 
 ---
 
@@ -122,7 +122,7 @@ When Express Checkout uses the `_SetupExpress` path (deferred, no session at ren
 
 - Enabler: `enabler/src/express/dropin-express.ts:590-602` → `getHeadersConfig()` — sets `x-express-customer-session: true` when `this.baseOptions.stripeCustomerId` is set (`:598-600`)
 - Route: `processor/src/routes/stripe-payment.route.ts:90-91` → reads `x-express-customer-session` header, passes `isExpressCustomerSession` to service
-- Service: `processor/src/services/stripe-payment.service.ts:781-784` → `createPaymentIntentStripe(expressCheckout, expressCustomerSession)`, `:1403-1409` → `resolveExpressWithCustomer()`, and `buildPaymentIntentCreateParams()` (`:1495-1499`, condition `!expressCheckout || expressWithCustomer`, with `setup_future_usage` nested inside the customer spread)
+- Service: `processor/src/services/stripe-payment.service.ts:799-802` → `createPaymentIntentStripe(expressCheckout, expressCustomerSession)`, `:1421-1427` → `resolveExpressWithCustomer()`, and `buildPaymentIntentCreateParams()` (`:1513-1517`, condition `!expressCheckout || expressWithCustomer`, with `setup_future_usage` nested inside the customer spread)
 - CORS: `processor/src/server/server.ts:41` → `x-express-customer-session` in `allowedHeaders`
 
 ---
@@ -147,8 +147,8 @@ but a `processing` PI resolves to a `PENDING` outcome (HTTP 202, writes `Authori
 allowed status books `Authorization/Success` at `amountPlanned` and answers 200 `approved`. The remaining
 validation points are unchanged.
 
-**Implementation:** `processor/src/services/stripe-payment.service.ts:1578-1701` →
-`updatePaymentIntentStripeSuccessful()` (async branch `:1684-1687` returns `PaymentModificationStatus.PENDING`; sync branch `:1689-1700` returns `APPROVED`), deduped Pending write `:1786-1811`; status → HTTP mapping `processor/src/routes/stripe-payment.route.ts:124-126`; `processStripeEvent()` (webhook path: `Authorization/Pending`, then Pending→Success on `succeeded`, `:2116-2118`, `:2229-2259`); `stripeEventConverter.ts:289-301` → `case PAYMENT_INTENT__PROCESSING`.
+**Implementation:** `processor/src/services/stripe-payment.service.ts:1596-1719` →
+`updatePaymentIntentStripeSuccessful()` (async branch `:1702-1705` returns `PaymentModificationStatus.PENDING`; sync branch `:1707-1718` returns `APPROVED`), deduped Pending write `:1804-1829`; status → HTTP mapping `processor/src/routes/stripe-payment.route.ts:124-126`; `processStripeEvent()` (webhook path: `Authorization/Pending`, then Pending→Success on `succeeded`, `:2134-2136`, `:2247-2277`); `stripeEventConverter.ts:289-301` → `case PAYMENT_INTENT__PROCESSING`.
 
 ---
 
@@ -161,7 +161,7 @@ commercetools; no client-supplied amount is accepted.
 
 **Invariant:** `createParams.amount` is `amountPlanned.centAmount` from `ctCartService.getPaymentAmount`.
 
-**Implementation:** `processor/src/services/stripe-payment.service.ts:808` (read), `:1500-1501` (written);
+**Implementation:** `processor/src/services/stripe-payment.service.ts:826` (read), `:1518-1519` (written);
 the route passes no body to `createPaymentIntentStripe` (`processor/src/routes/stripe-payment.route.ts:77-94`).
 
 ---
@@ -177,7 +177,7 @@ on it.
 
 **Invariant:** every `createPayment` call sets `paymentMethodInfo.paymentInterface`.
 
-**Implementation:** `processor/src/services/stripe-payment.service.ts:937-941` (checkout);
+**Implementation:** `processor/src/services/stripe-payment.service.ts:955-959` (checkout);
 `processor/src/config/config.ts:267`.
 
 ---
@@ -195,9 +195,9 @@ returned; if that fails, the candidate is skipped and a fresh PaymentIntent is c
 **Invariant:** every PaymentIntent returned by `GET /payments` carries `metadata.ct_payment_id` equal to
 the returned `paymentReference`.
 
-**Implementation:** `processor/src/services/stripe-payment.service.ts:982` → `updatePaymentIntentMetadata()`
-(`:1421-1436`, random idempotency key); creation metadata `:1506-1510`; reuse self-heal `:1341-1360`
-(`finalizeReuseCandidate`) and `:1167-1171` (winner path).
+**Implementation:** `processor/src/services/stripe-payment.service.ts:1000` → `updatePaymentIntentMetadata()`
+(`:1439-1454`, random idempotency key); creation metadata `:1524-1528`; reuse self-heal `:1359-1378`
+(`finalizeReuseCandidate`) and `:1185-1189` (winner path).
 
 ---
 
@@ -210,8 +210,8 @@ field has exactly one entry; zero or several are treated as "no tax data", never
 
 **Invariant:** `hooks` is present in the create params iff the reference count is 1.
 
-**Implementation:** `processor/src/services/stripe-payment.service.ts:1057-1072` → `resolveTaxCalculation()`;
-`:1554-1562` (written).
+**Implementation:** `processor/src/services/stripe-payment.service.ts:1075-1090` → `resolveTaxCalculation()`;
+`:1572-1580` (written).
 
 ---
 
@@ -233,10 +233,10 @@ handing an express-without-customer PaymentIntent to a drop-in call that needs a
 **Invariant:** `createPaymentIntentStripe` never creates a second PaymentIntent for a cart that already
 carries a reusable or in-progress payment of this connector.
 
-**Implementation:** `processor/src/services/stripe-payment.service.ts:850-875` (requested configuration
-and call), `:1079-1110` → `buildReuseResponse()` (refuse `:1085-1094`), `:1234-1256` →
-`findReusablePayment()`, `:1264-1331` → `evaluateReuseCandidate()` (settled statuses `:1312-1315`, open
-statuses `:1317-1324`), `:1368-1383` → `reusePiConfigMatches()`. Enabler per-instance in-flight/once guard
+**Implementation:** `processor/src/services/stripe-payment.service.ts:868-893` (requested configuration
+and call), `:1097-1128` → `buildReuseResponse()` (refuse `:1103-1112`), `:1252-1274` →
+`findReusablePayment()`, `:1282-1349` → `evaluateReuseCandidate()` (settled statuses `:1330-1333`, open
+statuses `:1335-1342`), `:1386-1401` → `reusePiConfigMatches()`. Enabler per-instance in-flight/once guard
 `enabler/src/express/dropin-express.ts:403-415`.
 
 ---
@@ -256,16 +256,16 @@ database-level unique key is.
 **Invariant:** a cart never ends up with two Payments for one cart version, and the loser path never
 returns a PaymentIntent whose Payment the cart does not reference.
 
-**Implementation:** `processor/src/services/stripe-payment.service.ts:923-965` (key `:928`, catch
-`:952-965`), `:1117-1184` → `reuseWinnerOnDuplicateKey()`, `:1193-1216` → `ensureCartReferencesWinner()`,
-`:3542-3564` → `isCtDuplicateKeyError()` (matches the raw and the SDK-wrapped error shapes).
+**Implementation:** `processor/src/services/stripe-payment.service.ts:941-983` (key `:946`, catch
+`:970-983`), `:1135-1202` → `reuseWinnerOnDuplicateKey()`, `:1211-1234` → `ensureCartReferencesWinner()`,
+`:3659-3681` → `isCtDuplicateKeyError()` (matches the raw and the SDK-wrapped error shapes).
 
 ---
 
 ## Rule 15: Any confirmation failure answers 400 `rejected` with a fixed message
 
 **What:** every error thrown during confirm becomes `{ outcome: 'rejected', error: 'Payment confirmation
-failed' }` with status 400; the log carries scalars only.
+failed' }` with status 400.
 
 **Why:** the enabler distinguishes success by status and outcome; detail stays in the server log.
 
