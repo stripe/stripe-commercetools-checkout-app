@@ -135,6 +135,30 @@ export const paymentCarriesConnectorBinding = (
 };
 
 /**
+ * Was this payment's money given back or released?
+ *
+ * A `Charge/Success` stays on the payment after a refund, so it says the money arrived, not that it is
+ * still held. A payment with a `Refund` or a `CancelAuthorization` in `Success` or `Pending` therefore
+ * counts for nothing when deciding `Paid`: the same types and states `reversePayment` and the payments
+ * SDK (`wasPaymentReverted`) use. The WHOLE payment is left out, partial refunds included, instead of
+ * subtracting the refunded amount: with `STRIPE_ENABLE_MULTI_OPERATIONS` off a later partial refund is
+ * not recorded, so a subtraction could still count money that is gone.
+ *
+ * It reads the transactions recorded on the commercetools payment; it does not
+ * call Stripe.
+ *
+ * DUPLICATED BYTE-IDENTICAL in `processor/src/utils.ts`, for the same reason as
+ * `amountCoversOrderTotal` below: the two Connect apps cannot share code.
+ */
+export const paymentWasReverted = (payment: {
+  transactions?: ReadonlyArray<{ type?: string; state?: string }>;
+}): boolean =>
+  (payment.transactions ?? []).some(
+    (t) =>
+      (t.type === 'Refund' || t.type === 'CancelAuthorization') && (t.state === 'Success' || t.state === 'Pending'),
+  );
+
+/**
  * The sum, in cents, of every `Charge/Success` transaction denominated in `currencyCode`.
  *
  * NEVER sums across currencies: a transaction whose `amount.currencyCode` differs is skipped
@@ -160,8 +184,9 @@ export const sumSuccessfulCharges = (payments: readonly PaymentLike[], currencyC
  * still gated on OUR involvement (see `resolveTargetPaymentState`); this function only answers "is the
  * order, in total, covered". Pass the order's full expanded payment set.
  *
- * ONLY PAYMENTS CARRYING THE CONNECTOR BINDING MAY BE PASSED HERE (`paymentCarriesConnectorBinding`;
- * `resolveTargetPaymentState` filters before calling). This used to say a shopper cannot forge a
+ * ONLY PAYMENTS CARRYING THE CONNECTOR BINDING, AND NOT REFUNDED OR CANCELED, MAY BE PASSED HERE
+ * (`paymentCarriesConnectorBinding`, `paymentWasReverted`; `resolveTargetPaymentState` filters before
+ * calling). This used to say a shopper cannot forge a
  * `Charge/Success` because `MyTransactionDraft` has no `state` — that was wrong: the My
  * Payments API takes a full `TransactionDraft`, `state` included. Live, commercetools persisted such a
  * transaction as `Initial` anyway, but that is observed platform behaviour, not a documented contract,
@@ -239,6 +264,11 @@ export const chargesCoverOrderTotal = (
  * The `Pending` branch reads only bound payments too: every `Authorization/Pending` the connector writes
  * stamps `interfaceId` in the same update, so a legitimate pending rail is always bound.
  *
+ * REFUNDED OR CANCELED MONEY IS NOT SETTLED. A bound payment that was reverted
+ * (`paymentWasReverted`) is outside all three questions: it gives no involvement, no coverage, and no
+ * `Pending`. So a cart paid, refunded and then ordered without paying again gets no state. Another
+ * payment of ours on the same order is still judged on its own.
+ *
  * @param ourPayments The order's payments **belonging to this connector**, expanded. See the caller.
  * @param orderGrossTotal The order's TAX-INCLUSIVE gross, `order.taxedPrice?.totalGross ?? order.totalPrice`.
  * @param allPayments EVERY expanded payment on the order (ours and siblings'), for the coverage sum.
@@ -252,19 +282,21 @@ export const resolveTargetPaymentState = (
   allPayments: readonly PaymentLike[] = ourPayments,
   ourPaymentInterface: string = PAYMENT_INTERFACE,
 ): TargetPaymentState | undefined => {
-  const isBound = (payment: PaymentLike) => paymentCarriesConnectorBinding(payment, ourPaymentInterface);
-  const ourBoundTransactions = ourPayments.filter(isBound).flatMap((payment) => payment.transactions ?? []);
+  const mayHoldMoney = (payment: PaymentLike) =>
+    paymentCarriesConnectorBinding(payment, ourPaymentInterface) && !paymentWasReverted(payment);
+  const ourTransactions = ourPayments.filter(mayHoldMoney).flatMap((payment) => payment.transactions ?? []);
 
   // Involvement: we only consider `Paid` once WE have a settled charge on the order, on a payment that
-  // carries the binding. Coverage is then judged across ALL the order's BOUND charges (split tender). An
+  // carries the binding and was not reverted. Coverage is then judged across ALL such payments (split tender). An
   // our-charge that, together with any bound sibling charges, still does NOT cover the gross — the
   // undercovered case — returns undefined (manual review), never `Pending`: the money settled,
   // so `Pending` would misdescribe it. This branch does not fall through to the pending authorization
   // below, by design.
-  if (ourBoundTransactions.some((t) => t.type === 'Charge' && t.state === 'Success')) {
-    return chargesCoverOrderTotal(allPayments.filter(isBound), orderGrossTotal) ? 'Paid' : undefined;
+  if (ourTransactions.some((t) => t.type === 'Charge' && t.state === 'Success')) {
+    return chargesCoverOrderTotal(allPayments.filter(mayHoldMoney), orderGrossTotal) ? 'Paid' : undefined;
   }
-  // Pending, like Paid, only from a bound payment: an unbound authorization says nothing about our rail.
-  if (ourBoundTransactions.some((t) => t.type === 'Authorization' && t.state === 'Pending')) return 'Pending';
+  // Pending, like Paid, only from a bound payment that was not reverted: an unbound authorization says
+  // nothing about our rail, and a canceled one awaits nothing.
+  if (ourTransactions.some((t) => t.type === 'Authorization' && t.state === 'Pending')) return 'Pending';
   return undefined;
 };

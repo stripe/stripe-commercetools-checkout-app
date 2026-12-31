@@ -49,10 +49,9 @@ an id, and returns only the order id.
 
 ---
 
-## Rule 5: Ignored and undecodable messages are acknowledged; failed writes are retried
+## Rule 5: Ignored and undecodable messages are acknowledged
 
-**What:** the handler answers 204 for a message it ignores, cannot decode, or handled, and 500 when the
-write fails.
+**What:** the handler answers 204 for a message it ignores, cannot decode, or handled.
 **Why:** Pub/Sub retries any non-2xx response (`order-subscriber/src/controllers/order.controller.ts:8-19`).
-**Invariant:** ignored and undecodable messages answer 204; a failed write answers 500.
+**Invariant:** ignored and undecodable messages answer 204.
 **Implementation:** `order-subscriber/src/controllers/order.controller.ts:20-65`

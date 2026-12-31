@@ -67,13 +67,13 @@ cancellation) are reflected in CT.
 
 ## Rule 4: `charge.refunded` uses enhanced processing when multi-operations is enabled
 
-**What:** When `STRIPE_ENABLE_MULTI_OPERATIONS=true`, `charge.refunded` is handled by `processStripeEventRefunded()`, which calls `stripe.refunds.list({ charge, created: { gte: charge.created }, limit: 2 })` and uses the most recent refund's `id`/`amount`/`currency` to populate the CT transaction. When disabled, it uses the standard `processStripeEvent()` which derives the amount from `charge.amount_refunded` (cumulative).
+**What:** When `STRIPE_ENABLE_MULTI_OPERATIONS=true`, `charge.refunded` is handled by `processStripeEventRefunded()`, which calls `stripe.refunds.list({ charge, created: { gte: charge.created }, limit: 2 })` and uses the `id`/`amount`/`currency` of the first of the two listed refunds whose status is not `failed` or `canceled` to populate the CT transactions; when there is none, it logs a warning, writes nothing and the webhook answers 200. When disabled, it uses the standard `processStripeEvent()` which derives the amount from `charge.amount_refunded` (cumulative).
 
 **Why:** With multicapture/multirefund, there may be multiple partial refunds, so the enhanced handler narrows to a specific refund object.
 
 **Invariant:** When multi-operations is enabled, always use the enhanced refund handler. Never use the cumulative `amount_refunded` field for individual refund transactions.
 
-**Implementation:** `processor/src/routes/stripe-payment.route.ts` (dispatcher branch on `stripeEnableMultiOperations`) and `processor/src/services/stripe-payment.service.ts:2792-2847` → `processStripeEventRefunded()` (refund lookup `:2797-2803`, per-refund amount `:2811-2818`) vs `processStripeEvent()`.
+**Implementation:** `processor/src/routes/stripe-payment.route.ts:395-403` (dispatcher branch on `stripeEnableMultiOperations`) and `processor/src/services/stripe-payment.service.ts:2892-2964` → `processStripeEventRefunded()` (refund lookup `:2908-2914`, per-refund amount `:2928-2935`) vs `processStripeEvent()`.
 
 > Same invariant, seen from the refund side: `multi-operations.md` Rule 4.
 
@@ -87,7 +87,7 @@ cancellation) are reflected in CT.
 
 **Invariant:** Always check `ctPaymentMethodService.getByTokenValue({ customerId, paymentInterface, tokenValue })` before calling `ctPaymentMethodService.save()`. If the token exists, return the existing record and skip the save.
 
-**Implementation:** `processor/src/services/stripe-payment.service.ts:3777-3820` → `savePaymentMethodIfNew()` (lookup `:3782-3794`, save `:3806-3811`; an `ErrorResourceNotFound` from the lookup means "absent", any other error is rethrown), called from `storePaymentMethod()` (`:2657-2711`). The dispatcher in `processor/src/routes/stripe-payment.route.ts` calls `storePaymentMethod` for both `payment_intent.succeeded` and `charge.succeeded`. It skips when the event carries no `ct_customer_id` or the Stripe method has no customer (`:2662-2677`).
+**Implementation:** `processor/src/services/stripe-payment.service.ts:3894-3937` → `savePaymentMethodIfNew()` (lookup `:3899-3911`, save `:3923-3928`; an `ErrorResourceNotFound` from the lookup means "absent", any other error is rethrown), called from `storePaymentMethod()` (`:2750-2804`). The dispatcher in `processor/src/routes/stripe-payment.route.ts` calls `storePaymentMethod` for both `payment_intent.succeeded` and `charge.succeeded`. It skips when the event carries no `ct_customer_id` or the Stripe method has no customer (`:2755-2770`).
 
 ---
 
@@ -106,7 +106,7 @@ cancellation) are reflected in CT.
 
 **Invariant:** For every member of `ASYNC_PENDING_EVENTS`: never write a duplicate `Pending`; never take the amount from `amount_received`. For `requires_action` specifically: never write a CT transaction for a payment method other than bank transfer. For `partially_funded`: never write a transaction at all.
 
-**Implementation:** `processor/src/connectors/actions.ts:66-87` (`enabled_events`); `processor/src/routes/stripe-payment.route.ts` (the merged `requires_action`/`partially_funded` case and its predicate); `processor/src/services/stripe-payment.service.ts` → `ASYNC_PENDING_EVENTS` (`:86-89`), `ZERO_TRANSACTION_PERSIST_EVENTS` (`:100`), `processStripeEvent()` (dedup `:2071-2076`, zero-transaction persist `:2078-2096`), `isRedundantAsyncPendingEvent()` (`:2165-2188`), confirm-side dedup `writeAsyncSettlementPendingAuthorization()` (`:1786-1811`); `processor/src/utils.ts:84-87` → `isBankTransferNextAction()`; `processor/src/services/converters/stripeEventConverter.ts` (`case PAYMENT_INTENT__PROCESSING` `:289-301`, `case PAYMENT_INTENT__REQUIRED_ACTION` `:303-327`, `case PAYMENT_INTENT__PARTIALLY_FUNDED` `:328-336`).
+**Implementation:** `processor/src/connectors/actions.ts:66-87` (`enabled_events`); `processor/src/routes/stripe-payment.route.ts` (the merged `requires_action`/`partially_funded` case and its predicate); `processor/src/services/stripe-payment.service.ts` → `ASYNC_PENDING_EVENTS` (`:87-90`), `ZERO_TRANSACTION_PERSIST_EVENTS` (`:111`), `processStripeEvent()` (dedup `:2089-2094`, zero-transaction persist `:2096-2114`), `isRedundantAsyncPendingEvent()` (`:2183-2206`), confirm-side dedup `writeAsyncSettlementPendingAuthorization()` (`:1804-1829`); `processor/src/utils.ts:84-87` → `isBankTransferNextAction()`; `processor/src/services/converters/stripeEventConverter.ts` (`case PAYMENT_INTENT__PROCESSING` `:289-301`, `case PAYMENT_INTENT__REQUIRED_ACTION` `:303-327`, `case PAYMENT_INTENT__PARTIALLY_FUNDED` `:328-336`).
 
 ---
 
@@ -121,19 +121,19 @@ cancellation) are reflected in CT.
 
 **Invariant:** `convert()` must never be called for `customer_cash_balance_transaction.created` (its route case calls only `logCustomerCashBalanceTransaction`). A refund event must never write a CT transaction unless its `status` is `failed` or `canceled` (`processStripeEventRefundFailed` is called only then).
 
-**Implementation:** `processor/src/routes/stripe-payment.route.ts` → `logCustomerCashBalanceTransaction()`, its case, and the `REFUND__UPDATED`/`REFUND__FAILED` case with its status gate; `processor/src/services/stripe-payment.service.ts:2733-2790` → `processStripeEventRefundFailed()`; `processor/src/services/converters/stripeEventConverter.ts:30-32` → the guard at the top of `convert()`.
+**Implementation:** `processor/src/routes/stripe-payment.route.ts` → `logCustomerCashBalanceTransaction()`, its case, and the `REFUND__UPDATED`/`REFUND__FAILED` case with its status gate; `processor/src/services/stripe-payment.service.ts:2826-2883` → `processStripeEventRefundFailed()`; `processor/src/services/converters/stripeEventConverter.ts:30-32` → the guard at the top of `convert()`.
 
 ---
 
 ## Rule 8: A foreign PaymentIntent is skipped with a 200
 
-**What:** When the converted event carries no commercetools payment id (`updateData.id` is falsy), `processStripeEvent()` logs a warning and returns before any lookup or write. The webhook answers **200**.
+**What:** When the converted event carries no commercetools payment id (`updateData.id` is falsy), `processStripeEvent()` logs a warning and returns before any lookup or write. `processStripeEventRefunded()` does the same for a charge, before it calls Stripe. The webhook answers **200**.
 
 **Why:** the PaymentIntent was not created by this connector — a Dashboard-issued intent, or another integration sharing the Stripe account. Stripe returns `metadata: {}` on such a PaymentIntent, so `getCtPaymentId()` returns `undefined` and `convert()` succeeds. The event is logged at `warn`.
 
-**Invariant:** never issue a commercetools lookup or write for an event whose `ct_payment_id` is absent. The guard must sit **before** the dedup lookup, not after.
+**Invariant:** The guard must sit **before** the dedup lookup, not after.
 
-**Implementation:** `processor/src/services/stripe-payment.service.ts:2057-2063` → `processStripeEvent()`, immediately after `convert()` (`:2034`) and before the dedup (`:2071`). The order reflection applies the same guard on its own path (`:2315-2321`).
+**Implementation:** `processor/src/services/stripe-payment.service.ts:2075-2081` → `processStripeEvent()`, immediately after `convert()` (`:2052`) and before the dedup (`:2089`). `processStripeEventRefunded()` applies the same guard right after its own `convert()`. The order reflection applies the same guard on its own path (`:2333-2339`).
 
 ---
 
@@ -141,8 +141,8 @@ cancellation) are reflected in CT.
 
 **What:** after the `payment_intent.succeeded` write loop, an `Authorization/Pending` on the payment is transitioned to `Authorization/Success`. This step is best-effort: a failure is logged at warn and does not block the payment flow.
 
-**Why:** async settlement (Rule 6) writes a pending authorization that would otherwise stay pending after the money arrives (`processor/src/services/stripe-payment.service.ts:2223-2228`). It is best-effort so a failure never blocks the successful-payment flow. This is also why the order reflection must read ownership **before** `processStripeEvent` runs (`order-payment-state.md` Rule 8).
+**Why:** async settlement (Rule 6) writes a pending authorization that would otherwise stay pending after the money arrives (`processor/src/services/stripe-payment.service.ts:2241-2246`). It is best-effort so a failure never blocks the successful-payment flow. This is also why the order reflection must read ownership **before** `processStripeEvent` runs (`order-payment-state.md` Rule 8).
 
 **Invariant:** `transitionPendingAuthorizationToSuccess` runs for every `payment_intent.succeeded` that reached the end of the write loop, and is a no-op when no `Authorization/Pending` exists (card).
 
-**Implementation:** `processor/src/services/stripe-payment.service.ts:2116-2118` (call) and `:2229-2259` (method).
+**Implementation:** `processor/src/services/stripe-payment.service.ts:2134-2136` (call) and `:2247-2277` (method).

@@ -59,6 +59,7 @@ import { getCustomFieldUpdateActions } from '../services/commerce-tools/customTy
 import {
   amountCoversOrderTotal,
   paymentCarriesConnectorBinding,
+  paymentWasReverted,
   isBankTransferNextAction,
   isValidUUID,
   ORDER_PAYMENT_STATE_BY_EVENT,
@@ -71,7 +72,7 @@ import { updateCustomerById } from '../services/commerce-tools/customerClient';
 import { CT_CUSTOM_FIELD_TAX_CALCULATIONS } from '../constants';
 
 /**
- * Events whose commercetools write must NOT be swallowed.
+ * Async-settlement events whose commercetools write must NOT be swallowed.
  *
  * Both write the Pending authorization that an async settlement depends on — crypto via
  * `payment_intent.processing`, bank transfer via `payment_intent.requires_action`. Losing that
@@ -87,6 +88,16 @@ const ASYNC_PENDING_EVENTS: readonly StripeEvent[] = [
   StripeEvent.PAYMENT_INTENT__PROCESSING,
   StripeEvent.PAYMENT_INTENT__REQUIRED_ACTION,
 ];
+
+/**
+ * Events whose failure `processStripeEvent` re-throws, so the webhook answers non-2xx and Stripe retries.
+ *
+ * `charge.refunded` is here and NOT in ASYNC_PENDING_EVENTS: that list also drives the duplicate check,
+ * which skips a payment that has a `Charge/Success` — every refunded one. A refund that is never recorded
+ * keeps counting as money held when `Paid` is decided. Its retry needs no check of its
+ * own: the SDK matches the transaction by type and `interactionId`, so a repeat writes nothing.
+ */
+const RETHROWN_EVENTS: readonly StripeEvent[] = [...ASYNC_PENDING_EVENTS, StripeEvent.CHARGE__REFUNDED];
 
 /**
  * Events that must still persist their interface interaction when the converter produces no
@@ -131,6 +142,13 @@ const ZERO_TRANSACTION_PERSIST_EVENTS: readonly StripeEvent[] = [StripeEvent.PAY
  *   well inside Stripe's delivery timeout.
  */
 const ORDER_LOOKUP_RETRY_DELAYS_MS: readonly number[] = [500, 1500, 3000, 6000];
+
+/**
+ * Waits between the attempts to read our own payment before writing `Paid`. A settlement
+ * event is not redelivered once the route answers 200, so one brief commercetools failure on this read
+ * would leave a funded order `Pending`. The waits add up to 2 s, and only when the read fails.
+ */
+const OWN_PAYMENT_READ_RETRY_DELAYS_MS: readonly number[] = [500, 1500];
 
 /**
  * Detects a commercetools optimistic-locking conflict across the shapes it can arrive in.
@@ -552,8 +570,8 @@ export class StripePaymentService extends AbstractPaymentService {
       //      response — arrives before that, sees an empty set, and returns RECEIVED. So this
       //      branch will rarely fire for case 1.
       //   b. MULTI-OPERATIONS. With STRIPE_ENABLE_MULTI_OPERATIONS disabled the refund handler
-      //      writes `interactionId = paymentIntentId` rather than the refund id, so no `re_...`
-      //      value is ever recorded and the branch cannot fire at all.
+      //      writes `interactionId = paymentIntentId` rather than the refund id, so the branch fires
+      //      only for a refund whose failure was recorded (`refund.failed` writes the `re_...` id).
       //
       // Neither is a loss of money: the idempotency key itself is what prevents the duplicate
       // refund, and both gaps fail in the SAFE direction — never a false REJECTED, since `re_` and
@@ -2051,9 +2069,9 @@ export class StripePaymentService extends AbstractPaymentService {
       // retries and risk the endpoint. Deliberately a warn rather than an error — this is a
       // foreign event, not a fault of ours.
       //
-      // Scoped to processStripeEvent on purpose. processStripeEventRefunded and
-      // processStripeEventMultipleCaptured also convert, but both swallow their errors, so the
-      // same payload costs them a logged error rather than a retry storm.
+      // processStripeEventRefunded applies the same guard, because it re-throws too.
+      // processStripeEventMultipleCaptured does not: it swallows its errors, so the same payload
+      // costs it a logged error rather than a retry storm.
       if (!updateData.id) {
         log.warn('Skipping event: the PaymentIntent carries no commercetools payment id in its metadata', {
           eventType: event.type,
@@ -2143,9 +2161,9 @@ export class StripePaymentService extends AbstractPaymentService {
       // redelivery, and a swallowed ConcurrentModification/409 would otherwise leave the payment
       // stuck without the Pending authorization). payment_intent.partially_funded is deliberately
       // excluded — it writes no transaction, so losing it costs an audit line rather than
-      // correctness. Other event types keep the existing behavior (log and return) so the card
-      // regression is untouched.
-      if ((ASYNC_PENDING_EVENTS as readonly string[]).includes(event.type)) {
+      // correctness. charge.refunded is re-thrown as well (RETHROWN_EVENTS). Other event types keep
+      // the existing behavior (log and return) so the card regression is untouched.
+      if ((RETHROWN_EVENTS as readonly string[]).includes(event.type)) {
         throw e;
       }
       return;
@@ -2374,31 +2392,17 @@ export class StripePaymentService extends AbstractPaymentService {
       // deliberately never gated. On undercoverage we SKIP the write and warn; this method is
       // best-effort and must never throw, so any fetch error is caught below and degrades to "no order
       // state" rather than an exception.
-      if (targetState === OrderPaymentState.PAID) {
-        const orderGrossTotal = order.taxedPrice?.totalGross ?? order.totalPrice;
-        const ourSettledCentAmount = paymentIntent.amount_received ?? 0;
-        const settledCurrency = paymentIntent.currency ?? '';
-        const { centAmount: otherChargesCentAmount, unboundSettledPaymentIds } = await this.sumOtherPaymentsCharges(
-          order,
-          ctPaymentId,
-          orderGrossTotal.currencyCode,
-        );
-        const settledCentAmount = ourSettledCentAmount + otherChargesCentAmount;
-        const covered = amountCoversOrderTotal(settledCentAmount, settledCurrency, orderGrossTotal);
-        logUnboundSettlements(order.id, unboundSettledPaymentIds, covered);
-        if (!covered) {
-          log.warn('Order paymentState not written to Paid: the settled amount does not cover the order gross total', {
-            orderId: order.id,
-            eventType: event.type,
-            ourSettledCentAmount,
-            otherChargesCentAmount,
-            settledCentAmount,
-            settledCurrency,
-            orderGrossCentAmount: orderGrossTotal.centAmount,
-            orderCurrency: orderGrossTotal.currencyCode,
-          });
-          return;
-        }
+      //
+      // REFUNDED OR CANCELED MONEY IS NOT SETTLED. `amount_received` does not drop when
+      // the charge is refunded, so a settlement event delivered late, or again, after the refund would
+      // still claim the full amount. Our own payment is read first and, when commercetools records a
+      // refund or a cancellation on it, nothing is written — even if other payments cover the order. The
+      // read is retried; when it keeps failing nothing is written either, and the warning names the order.
+      if (
+        targetState === OrderPaymentState.PAID &&
+        !(await this.settledMoneyCoversOrder(order, paymentIntent, ctPaymentId, event.type))
+      ) {
+        return;
       }
 
       await this.writeOrderPaymentState(order, ctPaymentId, targetState, event.type);
@@ -2516,6 +2520,89 @@ export class StripePaymentService extends AbstractPaymentService {
   }
 
   /**
+   * Whether the money held on the order allows a `Paid` write: our own payment was not refunded or canceled,
+   * and the settled amount covers the order's gross total. Every refusal is logged with its reason. The
+   * rationale is at the call site, in `reflectOrderPaymentStateBestEffort`; extracted from it to keep that
+   * method under the cognitive complexity ceiling `connect validate` enforces. It may throw: the caller's
+   * catch turns a failed read into "no order state".
+   */
+  private async settledMoneyCoversOrder(
+    order: Order,
+    paymentIntent: Stripe.PaymentIntent,
+    ctPaymentId: string,
+    eventType: string,
+  ): Promise<boolean> {
+    const ourPayment = await this.readOwnPaymentForPaidWrite(order.id, ctPaymentId, eventType);
+    if (!ourPayment) return false;
+    if (paymentWasReverted(ourPayment)) {
+      log.warn('Order paymentState not written to Paid: the settling payment was refunded or canceled', {
+        orderId: order.id,
+        eventType,
+        revertedPaymentIds: [ctPaymentId],
+      });
+      return false;
+    }
+    const orderGrossTotal = order.taxedPrice?.totalGross ?? order.totalPrice;
+    const ourSettledCentAmount = paymentIntent.amount_received ?? 0;
+    const settledCurrency = paymentIntent.currency ?? '';
+    const {
+      centAmount: otherChargesCentAmount,
+      unboundSettledPaymentIds,
+      revertedPaymentIds,
+    } = await this.sumOtherPaymentsCharges(order, ctPaymentId, orderGrossTotal.currencyCode);
+    const settledCentAmount = ourSettledCentAmount + otherChargesCentAmount;
+    const covered = amountCoversOrderTotal(settledCentAmount, settledCurrency, orderGrossTotal);
+    logUnboundSettlements(order.id, unboundSettledPaymentIds, covered);
+    if (!covered) {
+      log.warn('Order paymentState not written to Paid: the settled amount does not cover the order gross total', {
+        orderId: order.id,
+        eventType,
+        ourSettledCentAmount,
+        otherChargesCentAmount,
+        settledCentAmount,
+        settledCurrency,
+        orderGrossCentAmount: orderGrossTotal.centAmount,
+        orderCurrency: orderGrossTotal.currencyCode,
+        ...(revertedPaymentIds.length > 0 ? { revertedPaymentIds } : {}),
+      });
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * Reads our own payment before a `Paid` write, retrying a failed read (OWN_PAYMENT_READ_RETRY_DELAYS_MS).
+   *
+   * Returns undefined when every attempt failed: without the payment there is no telling whether it was
+   * refunded, so `Paid` is not written. Nothing retries that later — the webhook answers 200 — so the
+   * warning carries the order and payment ids for a manual review.
+   */
+  private async readOwnPaymentForPaidWrite(
+    orderId: string,
+    ctPaymentId: string,
+    eventType: string,
+  ): Promise<Payment | undefined> {
+    const attempts = OWN_PAYMENT_READ_RETRY_DELAYS_MS.length + 1;
+    let lastError: unknown;
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      try {
+        return await this.ctPaymentService.getPayment({ id: ctPaymentId });
+      } catch (readError) {
+        lastError = readError;
+        if (attempt < attempts - 1) await this.delay(OWN_PAYMENT_READ_RETRY_DELAYS_MS[attempt]);
+      }
+    }
+    log.warn('Order paymentState not written to Paid: the settling payment could not be read, needs manual review', {
+      orderId,
+      ctPaymentId,
+      eventType,
+      attempts,
+      ...errorLogFields(lastError),
+    });
+    return undefined;
+  }
+
+  /**
    * Sums the settled `Charge/Success` of the order's OTHER payments (split tender), in `currencyCode`.
    *
    * Used by `reflectOrderPaymentStateBestEffort`'s coverage guard: our own leg's settled amount comes
@@ -2526,7 +2613,9 @@ export class StripePaymentService extends AbstractPaymentService {
    * the ids of the settled payments it ignored are returned for the caller to log. The earlier
    * claim that a shopper cannot send a `Success` was wrong: the My Payments API takes a full
    * `TransactionDraft`. commercetools coerced it to `Initial` when tried live (2026-12-09), but that is
-   * not a documented contract, so this sum no longer relies on it.
+   * not a documented contract, so this sum no longer relies on it. A bound payment that was refunded or
+   * canceled (`paymentWasReverted`) holds no money and is left out too; the ids of those that had a
+   * settled charge are returned for the undercoverage log.
    *
    * `getOrderByPaymentId` does NOT expand `paymentInfo.payments`, so each referenced payment is fetched.
    * Currency is matched case-insensitively (the gross code is upper-case `USD`, transaction codes too,
@@ -2537,10 +2626,10 @@ export class StripePaymentService extends AbstractPaymentService {
     order: Order,
     excludePaymentId: string,
     currencyCode: string,
-  ): Promise<{ centAmount: number; unboundSettledPaymentIds: string[] }> {
+  ): Promise<{ centAmount: number; unboundSettledPaymentIds: string[]; revertedPaymentIds: string[] }> {
     const otherRefs = (order.paymentInfo?.payments ?? []).filter((ref) => ref.id !== excludePaymentId);
     if (otherRefs.length === 0) {
-      return { centAmount: 0, unboundSettledPaymentIds: [] };
+      return { centAmount: 0, unboundSettledPaymentIds: [], revertedPaymentIds: [] };
     }
     const payments = await Promise.all(otherRefs.map((ref) => this.ctPaymentService.getPayment({ id: ref.id })));
     const wanted = currencyCode.toLowerCase();
@@ -2553,14 +2642,18 @@ export class StripePaymentService extends AbstractPaymentService {
     const unboundSettledPaymentIds = payments
       .filter((p) => !paymentCarriesConnectorBinding(p, ourInterface) && (p.transactions ?? []).some(isSettledCharge))
       .map((p) => p.id);
-    const centAmount = payments
-      .filter((p) => paymentCarriesConnectorBinding(p, ourInterface))
+    const boundPayments = payments.filter((p) => paymentCarriesConnectorBinding(p, ourInterface));
+    const revertedPaymentIds = boundPayments
+      .filter((p) => paymentWasReverted(p) && (p.transactions ?? []).some(isSettledCharge))
+      .map((p) => p.id);
+    const centAmount = boundPayments
+      .filter((p) => !paymentWasReverted(p))
       .flatMap((p) => p.transactions ?? [])
       .filter(
         (t) => t.type === 'Charge' && t.state === 'Success' && (t.amount?.currencyCode ?? '').toLowerCase() === wanted,
       )
       .reduce((sum, t) => sum + (t.amount?.centAmount ?? 0), 0);
-    return { centAmount, unboundSettledPaymentIds };
+    return { centAmount, unboundSettledPaymentIds, revertedPaymentIds };
   }
 
   /**
@@ -2769,7 +2862,7 @@ export class StripePaymentService extends AbstractPaymentService {
         failureReason: refund.failure_reason,
       });
     } catch (e) {
-      // Deliberately re-thrown, unlike processStripeEventRefunded's swallow.
+      // Deliberately re-thrown, like processStripeEventRefunded.
       // Returning 200 after failing to write this correction would stop Stripe redelivering it,
       // and the payment would keep claiming a refund that never happened — the exact divergence
       // this method exists to close.
@@ -2789,10 +2882,28 @@ export class StripePaymentService extends AbstractPaymentService {
     }
   }
 
+  /**
+   * Records the refund of a `charge.refunded` event when multi-operations is enabled.
+   *
+   * A failure is logged and re-thrown, so the webhook answers non-2xx and Stripe sends the event again
+   * until the refund is recorded and its payment stops counting toward `Paid`.
+   * The refund is read as Stripe has it NOW, not as it was when the event was sent.
+   */
   public async processStripeEventRefunded(event: Stripe.Event): Promise<void> {
     log.info('Processing notification', { event: JSON.stringify(event.id) });
     try {
       const updateData = this.stripeEventConverter.convert(event);
+
+      // Same guard as processStripeEvent, and for the same reason: a charge this connector did not
+      // create never gets a ct_payment_id, so re-throwing would only buy days of useless retries.
+      if (!updateData.id) {
+        log.warn('Skipping event: the charge carries no commercetools payment id in its metadata', {
+          eventType: event.type,
+          pspReference: updateData.pspReference,
+        });
+        return;
+      }
+
       const charge = event.data.object as Stripe.Charge;
       const refunds = await stripeApi().refunds.list({
         charge: charge.id,
@@ -2802,9 +2913,15 @@ export class StripePaymentService extends AbstractPaymentService {
         limit: 2,
       });
 
-      const refund = refunds.data[0];
+      // A refund that failed or was canceled moved no money. A retried event can arrive after
+      // `refund.failed`, and the SDK allows Failure -> Success, so recording it would undo that
+      // correction. An older refund that did go out is still recorded.
+      const refund = refunds.data.find((r) => r.status !== 'failed' && r.status !== 'canceled');
       if (!refund) {
-        log.warn('No refund found for charge', { chargeId: charge.id });
+        log.warn('No refund to record for charge: none was found, or every one listed failed or was canceled', {
+          chargeId: charge.id,
+          listedRefunds: refunds.data.length,
+        });
         return;
       }
 
@@ -2842,7 +2959,7 @@ export class StripePaymentService extends AbstractPaymentService {
         errorCode: err.code,
         errorStatus: err.statusCode ?? err.httpErrorStatus,
       });
-      return;
+      throw e;
     }
   }
 

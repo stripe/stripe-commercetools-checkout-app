@@ -330,7 +330,7 @@ The following webhooks currently supported and transformed to different payment 
 - **payment_intent.partially_funded**: A bank transfer funded in instalments. Writes no transaction; the interface interaction is persisted as an audit trail.
 - **refund.updated** / **refund.failed**: Create a Refund: Failure transaction, and only when the refund's status is `failed` or `canceled`. Successes are ignored — `charge.refunded` already owns that side. See [`business-rules/refunds-reversals.md`](../context/business-rules/refunds-reversals.md) Rule 6.
 - **customer_cash_balance_transaction.created**: Observability only, never converted. `funding_reversed` and `adjusted_for_overdraft` log at error level — the only signal that money left the customer's cash balance after a payment was credited.
-- **charge.refunded**: Creates a payment transaction Refund to Success, and a Chargeback to Success. When `STRIPE_ENABLE_MULTI_OPERATIONS` is enabled, the system uses a dedicated `processStripeEventRefunded` method that retrieves the latest refund information from Stripe API and properly updates the payment with the correct refund details. When disabled, uses basic refund tracking. More information in [Enhanced support for multiple refunded events](#enhanced-refund-processing)
+- **charge.refunded**: Creates a payment transaction Refund to Success, and a Chargeback to Success. When `STRIPE_ENABLE_MULTI_OPERATIONS` is enabled, the system uses a dedicated `processStripeEventRefunded` method that asks the Stripe API for the refunds of the charge and records the first listed that is not `failed` or `canceled`. When disabled, uses basic refund tracking. Write failures are re-thrown so Stripe retries. More information in [Enhanced support for multiple refunded events](#enhanced-refund-processing)
 - **charge.succeeded**: If the charge is not captured, create the payment transaction to Authorization:Success.
 - **charge.updated**: Creates a partial payment transaction Charge: Success with the partial amount. **Note**: This webhook is only processed when `STRIPE_ENABLE_MULTI_OPERATIONS` is enabled. This supports multicapture scenarios where multiple partial captures are performed on the same payment intent.
 
@@ -554,7 +554,7 @@ The processor now includes enhanced support for handling multiple refunded event
 
 ### Key Features
 - **Multiple Refund Support**: Handles scenarios where multiple refunds may be processed for the same charge
-- **Accurate Refund Data**: Retrieves the latest refund information directly from Stripe API to ensure accurate refund amounts and IDs
+- **Accurate Refund Data**: Reads the refund from the Stripe API, so the amount and ID recorded are those of that refund
 - **Robust Error Handling**: Includes proper error handling and logging for refund processing scenarios
 - **Transaction Updates**: Updates commercetools payment transactions with the correct refund details
 - **Enhanced Logging**: Tracks `multiOperationsEnabled` and `isMultipleRefund` status for debugging
@@ -564,9 +564,9 @@ The processor now includes enhanced support for handling multiple refunded event
 The enhanced refund processing:
 1. Receives `charge.refunded` webhook events from Stripe
 2. Routes to appropriate handler based on `STRIPE_ENABLE_MULTI_OPERATIONS` flag
-3. When enabled: Queries Stripe API to retrieve the latest refund information for the charge
+3. When enabled: Queries the Stripe API for the refunds of the charge and takes the first listed that is not `failed` or `canceled`
 4. Updates the payment transaction in commercetools with the correct refund details
-5. Handles cases where no refund is found gracefully
+5. When there is no refund to record, logs a warning and answers 200; when Stripe or commercetools fails, answers non-2xx so Stripe sends the event again
 6. Provides comprehensive logging for debugging and monitoring
 
 ## Crypto / Stablecoin Payments (async settlement)
@@ -718,9 +718,10 @@ fix it: the ownership rule correctly declines a card, and retrying would hold th
 
 | At the moment the order is created | → `paymentState` |
 | --- | --- |
-| any of our payments that carry the connector binding has a `Charge/Success`, and the bound payments' charges cover the order's gross total | `Paid` |
-| the same, but the bound charges fall short | **nothing** (warn, manual review) |
-| else, any of our bound payments has an `Authorization/Pending` | `Pending` |
+| any of our payments that carry the connector binding and were not refunded or canceled has a `Charge/Success`, and the charges of such payments cover the order's gross total | `Paid` |
+| the same, but those charges fall short | **nothing** (warn, manual review) |
+| else, any of our bound payments that was not refunded or canceled has an `Authorization/Pending` | `Pending` |
+| else, a payment of ours was refunded, even partially, or canceled after its charge | **nothing** (warn, manual review; info when another payment of ours awaits capture) |
 | else `Authorization/Success` with no charge (manual capture) | **nothing** |
 | else (`Initial`, failures, no transactions) | **nothing** |
 

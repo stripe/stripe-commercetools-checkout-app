@@ -1,6 +1,6 @@
 import { describe, expect, test } from '@jest/globals';
-import { amountCoversOrderTotal, paymentCarriesConnectorBinding } from '../src/guard';
-import { BINDING_CASES, COVERAGE_CASES, GROSS, OURS } from './fixtures/duplicated-rules.cases';
+import { amountCoversOrderTotal, paymentCarriesConnectorBinding, paymentWasReverted } from '../src/guard';
+import { BINDING_CASES, COVERAGE_CASES, GROSS, OURS, REVERTED_CASES } from './fixtures/duplicated-rules.cases';
 
 // This app's copy of the rules duplicated with the processor, over the shared table (see the fixture's docblock).
 describe('duplicated pure rules — this copy answers the shared table', () => {
@@ -8,6 +8,10 @@ describe('duplicated pure rules — this copy answers the shared table', () => {
     expect(paymentCarriesConnectorBinding(payment as Parameters<typeof paymentCarriesConnectorBinding>[0], OURS)).toBe(
       expected,
     );
+  });
+
+  test.each(REVERTED_CASES)('reverted — %s', (_label, payment, expected) => {
+    expect(paymentWasReverted(payment as Parameters<typeof paymentWasReverted>[0])).toBe(expected);
   });
 
   test.each(COVERAGE_CASES)('coverage — %s', (_label, settled, currency, expected) => {

@@ -21,7 +21,7 @@ to a PaymentIntent or element.
 (`:133-145`), `resolveTrustedPaymentBehavior` (`:159-171`), the unexported
 `resolveUntrustedBehaviorForComparisonOnly` (`:95-107`), and `resolvePaymentBehaviorWithSteeringCheck`
 (`:242-266`), whose untrusted result feeds only `steeredFields`. Callers:
-`processor/src/services/stripe-payment.service.ts:798-801` (`createPaymentIntentStripe`) and `:1911`
+`processor/src/services/stripe-payment.service.ts:816-819` (`createPaymentIntentStripe`) and `:1929`
 (`initializeCartPayment`).
 
 ## Rule 2: Both resolution sites resolve the same rule
@@ -36,7 +36,7 @@ element. Stripe validates deferred element options against the retrieved intent 
 differently.
 
 **Implementation:** `processor/src/services/stripe-payment.service.ts` — `createPaymentIntentStripe`
-(`:781-993`, resolution `:798-813`) and `initializeCartPayment` (`:1892-1956`, resolution `:1911-1924`).
+(`:799-1011`, resolution `:816-831`) and `initializeCartPayment` (`:1910-1974`, resolution `:1929-1942`).
 
 ## Rule 3: An omitted or non-matching rule field falls back to the flat setting
 
@@ -44,8 +44,7 @@ differently.
 per field. When the rule omits a field, or the field stops applying, the caller falls through to the
 flat environment variable.
 
-**Invariant:** Every effective value is `rule field ?? flat setting`, and no field is read from the
-rule without that fallback.
+**Invariant:** No field is read from the rule without that fallback.
 
 **Flat defaults:** `captureMethod` → `automatic`, `collectBillingAddress` → `auto`, `flowType` →
 `deferred`, `setupFutureUsage` → `STRIPE_PAYMENT_INTENT_SETUP_FUTURE_USAGE`.
@@ -53,9 +52,9 @@ rule without that fallback.
 **Implementation:** `processor/src/config/config.ts` (the flat defaults: `stripeCaptureMethod` `:255`,
 `stripeCollectBillingAddress` `:262`, `stripePaymentIntentSetupFutureUsage` `:302`, `stripePaymentFlow`
 `:316-327`; field validation `validateBehaviorRule` `:78-175`, drop report `dropField` `:40-47`),
-`processor/src/services/stripe-payment.service.ts` (the fall-throughs: capture `:809`, flow `:812`,
-setup future usage `:720-723` inside `getPaymentIntentSetupFutureUsage`, billing address `:1442`; and in
-`initializeCartPayment` `:1912-1914`, `:1921-1924`).
+`processor/src/services/stripe-payment.service.ts` (the fall-throughs: capture `:827`, flow `:830`,
+setup future usage `:738-741` inside `getPaymentIntentSetupFutureUsage`, billing address `:1460`; and in
+`initializeCartPayment` `:1930-1932`, `:1939-1942`).
 
 ## Rule 4: The resolved rule is logged by field name only
 
@@ -67,8 +66,8 @@ is silent when the trusted path finds a rule the untrusted one did not.
 
 **Implementation:** `processor/src/services/payment-behavior-resolver.ts:242-266` —
 `resolvePaymentBehaviorWithSteeringCheck` (silent case `:259-261`, comparison `:263`); field list and its
-compile-time exhaustiveness guard `:182-196`; the log
-`processor/src/services/stripe-payment.service.ts:1000-1023` → `logResolvedBehaviorRule`.
+compile-time exhaustiveness guard `:183-197`; the log
+`processor/src/services/stripe-payment.service.ts:1018-1041` → `logResolvedBehaviorRule`.
 
 ## Rule 5: A structurally malformed rules value stops the processor at startup
 
@@ -95,7 +94,7 @@ nothing is sent. Whether bank transfer is offered is decided elsewhere: the Paym
 carries a Stripe customer is offered `customer_balance` with or without a rule — with Stripe's
 currency-derived Irish IBAN when no country is configured. A customer is bound when the commercetools
 customer has a stored Stripe customer id and the payment is not Express-without-customer
-(`stripe-payment.service.ts:843`, `:1495-1499`); without one, Stripe omits the rail. Stripe also drops
+(`stripe-payment.service.ts:861`, `:1513-1517`); without one, Stripe omits the rail. Stripe also drops
 it when `setup_future_usage` is binding or capture is `manual` (Rule 8).
 
 **Why:** Choosing the IBAN country is a merchant treasury preference — normally the merchant's own
@@ -109,8 +108,8 @@ offered methods are never restricted by it (`automatic_payment_methods: { enable
 `payment_method_types`).
 
 **Implementation:** `processor/src/mappers/bank-transfer-mapper.ts:59-80`;
-`processor/src/services/stripe-payment.service.ts:802` (read from the rule), `:1487-1490` (options built),
-`:1502-1504` (`automatic_payment_methods`), `:1552` (options written as a sibling of `card`).
+`processor/src/services/stripe-payment.service.ts:820` (read from the rule), `:1505-1508` (options built),
+`:1520-1522` (`automatic_payment_methods`), `:1570` (options written as a sibling of `card`).
 
 ## Rule 7: The bank transfer country is one of DE, FR, IE, NL
 
@@ -139,7 +138,7 @@ cart (booleans only, never the market). `automatic_async` does not trigger the w
 **Why:** The connector does not rewrite the merchant's mandate or capture policy to force the rail back
 on; it warns instead. The startup warning cannot see recurring carts, which force `off_session` per
 cart, so a per-PaymentIntent warning covers that case
-(`processor/src/services/stripe-payment.service.ts:815-834`).
+(`processor/src/services/stripe-payment.service.ts:833-852`).
 
 **Invariant:** `findRailSuppressionAtStartup` returns a warning for every market whose effective inputs
 remove the rail; `warnIfRailSuppressed` logs whenever this applies to an `eur` cart that resolved an
@@ -148,4 +147,4 @@ IBAN country.
 **Implementation:** `processor/src/mappers/bank-transfer-mapper.ts:134-154` (`resolveRailSuppression`),
 `:285-310` (effective inputs, `pi_first` un-suppresses), `:312-358` (`findRailSuppressionAtStartup`);
 startup call `processor/src/config/config.ts:356-365`; runtime
-`processor/src/services/stripe-payment.service.ts:835-841` → `warnIfRailSuppressed` (`:1030-1050`).
+`processor/src/services/stripe-payment.service.ts:853-859` → `warnIfRailSuppressed` (`:1048-1068`).

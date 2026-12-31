@@ -13,7 +13,7 @@
 
 1. `createDropinBuilder` accepts only `embedded`; `_Setup` runs once per `Enabler` instance and its promise is cached — `enabler/src/payment-enabler/payment-enabler-mock.ts:211-231`, `:108-113`
 2. Enabler fetches config in parallel with `X-Session-Id`: `GET /config-element/payment` (appearance, layout, capture method, billing-address setting, flow type, `setupFutureUsage`, cart amount) and `GET /operations/config` (publishable key, environment) — `enabler/src/payment-enabler/payment-enabler-mock.ts:357-368`
-3. Processor `initializeCartPayment`: resolves the cart's behavior rule through the **same** trusted resolver as PI creation (`cart.country` / `cart.store.key` only), then capture method, billing-address collection, flow type, cart amount; drops `setupFutureUsage` under `pi_first` — `processor/src/services/stripe-payment.service.ts:1892-1956` (resolver `:1911`; `pi_first` `:1921-1924`). `GET /operations/config` returns `config()` — `processor/src/routes/operation.route.ts:38-52`; `processor/src/services/stripe-payment.service.ts:232-241`
+3. Processor `initializeCartPayment`: resolves the cart's behavior rule through the **same** trusted resolver as PI creation (`cart.country` / `cart.store.key` only), then capture method, billing-address collection, flow type, cart amount; drops `setupFutureUsage` under `pi_first` — `processor/src/services/stripe-payment.service.ts:1910-1974` (resolver `:1929`; `pi_first` `:1939-1942`). `GET /operations/config` returns `config()` — `processor/src/routes/operation.route.ts:38-52`; `processor/src/services/stripe-payment.service.ts:250-259`
 4. Enabler loads Stripe.js with the publishable key — `enabler/src/payment-enabler/payment-enabler-mock.ts:143,254-263`
 5. Enabler calls `GET /customer/session` **always**; the processor answers 204 for a cart without `customerId`, otherwise `{stripeCustomerId, ephemeralKey, sessionId}` (enables saved payment methods; see `stripe-customer-session.md`) — `enabler/src/payment-enabler/payment-enabler-mock.ts:144,433-444`
 6. `pi_first` only: `GET /payments` is called now and its client secret initialises Elements; the full response is cached in `baseOptions.piFirstResponse` and `submit()` never calls `GET /payments` again — `enabler/src/payment-enabler/payment-enabler-mock.ts:155-158,370-385`
@@ -23,14 +23,14 @@
 
 8. User clicks Pay; `submit()` runs `elements.submit()` (validates the form) — `enabler/src/dropin/dropin-embedded.ts:84-90`
 9. Deferred flow: `GET /payments` with `x-session-id` (no express headers) — `enabler/src/dropin/dropin-embedded.ts:106-110,129-143`; route reads `x-express-checkout` / `x-express-customer-session` (both absent here) — `processor/src/routes/stripe-payment.route.ts:87-93`
-10. Processor reads the cart from CT for amount and currency, resolves the trusted behavior rule and the steering comparison, loads the CT customer, shipping address, payment amount; computes capture method, merchant return URL (request context, else `MERCHANT_RETURN_URL`), `setup_future_usage` and flow type; warns if bank transfer will be suppressed for this cart — `processor/src/services/stripe-payment.service.ts:785-841`
-11. **Reuse check.** Before creating anything, each payment on the cart is examined: this connector's `paymentInterface`, same amount and currency, an `Authorization/Initial` with a PI id, PI still open (`requires_payment_method` / `requires_confirmation` / `requires_action`) and its configuration (capture method, applied `setup_future_usage`, customer binding, shipping presence) matching what this request would create. A match is reused (its `ct_payment_id` stamp is re-applied if missing) and returned without a new PI or Payment — `processor/src/services/stripe-payment.service.ts:850-875,1079-1110,1234-1383`
-12. Tax hook: the cart's Stripe Tax calculation reference is attached only when there is exactly one — `processor/src/services/stripe-payment.service.ts:877-879,1057-1072`
-13. `paymentIntents.create` (per-call random idempotency key) with amount, currency, capture method, `automatic_payment_methods`, metadata `cart_id` / `ct_project_key` / `ct_customer_id`, customer and `setup_future_usage` (only when a Stripe customer is bound), shipping, multicapture request (multi-ops only), `customer_balance` options (EUR + configured IBAN country), tax hook — `processor/src/services/stripe-payment.service.ts:881-911,1454-1564`
-14. `createPayment` with key `pi-create-{cartId}-{cartVersion}`, `paymentInterface`, customer or anonymous id, and an **`Authorization/Initial`** transaction whose `interactionId` is the PI id — `processor/src/services/stripe-payment.service.ts:928-951`
-15. `addPayment` associates the CT Payment to the cart — `processor/src/services/stripe-payment.service.ts:967-973`
-16. **Then** a second Stripe call writes `ct_payment_id = ctPayment.id` into the PI metadata. It happens after `createPayment` because the id does not exist before. Full order: `paymentIntents.create` (`:906`) → `createPayment` (`:931`) → `addPayment` (`:967`) → `updatePaymentIntentMetadata` (`:982`, body `:1421-1436`) — `processor/src/services/stripe-payment.service.ts`
-17. Returns `sClientSecret`, `paymentReference`, `merchantReturnUrl`, `cartId` and, unless billing collection is `auto`, `billingAddress` — `processor/src/services/stripe-payment.service.ts:986-992,1438-1444`
+10. Processor reads the cart from CT for amount and currency, resolves the trusted behavior rule and the steering comparison, loads the CT customer, shipping address, payment amount; computes capture method, merchant return URL (request context, else `MERCHANT_RETURN_URL`), `setup_future_usage` and flow type; warns if bank transfer will be suppressed for this cart — `processor/src/services/stripe-payment.service.ts:803-859`
+11. **Reuse check.** Before creating anything, each payment on the cart is examined: this connector's `paymentInterface`, same amount and currency, an `Authorization/Initial` with a PI id, PI still open (`requires_payment_method` / `requires_confirmation` / `requires_action`) and its configuration (capture method, applied `setup_future_usage`, customer binding, shipping presence) matching what this request would create. A match is reused (its `ct_payment_id` stamp is re-applied if missing) and returned without a new PI or Payment — `processor/src/services/stripe-payment.service.ts:868-893,1097-1128,1252-1401`
+12. Tax hook: the cart's Stripe Tax calculation reference is attached only when there is exactly one — `processor/src/services/stripe-payment.service.ts:895-897,1075-1090`
+13. `paymentIntents.create` (per-call random idempotency key) with amount, currency, capture method, `automatic_payment_methods`, metadata `cart_id` / `ct_project_key` / `ct_customer_id`, customer and `setup_future_usage` (only when a Stripe customer is bound), shipping, multicapture request (multi-ops only), `customer_balance` options (EUR + configured IBAN country), tax hook — `processor/src/services/stripe-payment.service.ts:899-929,1472-1582`
+14. `createPayment` with key `pi-create-{cartId}-{cartVersion}`, `paymentInterface`, customer or anonymous id, and an **`Authorization/Initial`** transaction whose `interactionId` is the PI id — `processor/src/services/stripe-payment.service.ts:946-969`
+15. `addPayment` associates the CT Payment to the cart — `processor/src/services/stripe-payment.service.ts:985-991`
+16. **Then** a second Stripe call writes `ct_payment_id = ctPayment.id` into the PI metadata. It happens after `createPayment` because the id does not exist before. Full order: `paymentIntents.create` (`:924`) → `createPayment` (`:949`) → `addPayment` (`:985`) → `updatePaymentIntentMetadata` (`:1000`, body `:1439-1454`) — `processor/src/services/stripe-payment.service.ts`
+17. Returns `sClientSecret`, `paymentReference`, `merchantReturnUrl`, `cartId` and, unless billing collection is `auto`, `billingAddress` — `processor/src/services/stripe-payment.service.ts:1004-1010,1456-1462`
 
 ### 3. Stripe confirmation (`stripe.confirmPayment()`)
 
@@ -40,15 +40,15 @@
 ### 4. Backend confirmation (`POST /confirmPayments/:id`)
 
 20. Enabler sends `{ paymentIntent }` to `POST /confirmPayments/{paymentReference}` — `enabler/src/dropin/dropin-embedded.ts:120-123,242-251`
-21. Processor loads the session cart and the CT Payment, then validates before any write (`business-rules/payment-lifecycle.md` Rule 2 "The confirm gate validates the PaymentIntent before CT is updated — six checks") — `processor/src/services/stripe-payment.service.ts:1578-1661`:
-    1. the session cart references `paymentReference` (cross-cart binding) — `:1603,1717-1726`
-    2. the PI is retrieved from Stripe — `:1606-1616`
-    3. status is `succeeded`, `requires_capture`, `processing`, or `requires_action` **with** bank-transfer instructions — `:1627-1639`
-    4. `metadata.ct_payment_id === paymentReference` — `:1749-1757`
-    5. `metadata.cart_id ===` session cart id (origin cart) — `:1759-1768`
-    6. PI amount and currency equal `amountPlanned` — `:1645-1661`
-22. Async settlement (`processing`, or bank transfer awaiting funds): writes `Authorization/Pending` (deduped against an existing Pending or `Charge/Success`) and returns `pending` — `processor/src/services/stripe-payment.service.ts:1684-1687,1786-1811`. See `process-async-settlement.md`
-23. Otherwise updates the CT Payment with **an `AUTHORIZATION` transaction in `Success`** — always AUTHORIZATION, regardless of capture method; no branch writes CHARGE here. The `Charge/Success` comes later from the `payment_intent.succeeded` webhook (step 26) — `processor/src/services/stripe-payment.service.ts:1689-1700`
+21. Processor loads the session cart and the CT Payment, then validates before any write (`business-rules/payment-lifecycle.md` Rule 2 "The confirm gate validates the PaymentIntent before CT is updated — six checks") — `processor/src/services/stripe-payment.service.ts:1596-1679`:
+    1. the session cart references `paymentReference` (cross-cart binding) — `:1621,1735-1744`
+    2. the PI is retrieved from Stripe — `:1624-1634`
+    3. status is `succeeded`, `requires_capture`, `processing`, or `requires_action` **with** bank-transfer instructions — `:1645-1657`
+    4. `metadata.ct_payment_id === paymentReference` — `:1767-1775`
+    5. `metadata.cart_id ===` session cart id (origin cart) — `:1777-1786`
+    6. PI amount and currency equal `amountPlanned` — `:1663-1679`
+22. Async settlement (`processing`, or bank transfer awaiting funds): writes `Authorization/Pending` (deduped against an existing Pending or `Charge/Success`) and returns `pending` — `processor/src/services/stripe-payment.service.ts:1702-1705,1804-1829`. See `process-async-settlement.md`
+23. Otherwise updates the CT Payment with **an `AUTHORIZATION` transaction in `Success`** — always AUTHORIZATION, regardless of capture method; no branch writes CHARGE here. The `Charge/Success` comes later from the `payment_intent.succeeded` webhook (step 26) — `processor/src/services/stripe-payment.service.ts:1707-1718`
 24. Route maps `pending` → 202, anything else → 200 — `processor/src/routes/stripe-payment.route.ts:119-126`
 25. Drop-in: outcome `pending` → `onComplete({ isSuccess: false })`; otherwise `onComplete({ isSuccess: true, paymentReference })` — `enabler/src/dropin/dropin-embedded.ts:257-268`
 
@@ -63,13 +63,13 @@
 | Any setup failure | the rejected `_Setup` promise is cached; a new `Enabler` is needed | `enabler/src/payment-enabler/payment-enabler-mock.ts:108-113` |
 | Builder type other than `embedded` | throws | `enabler/src/payment-enabler/payment-enabler-mock.ts:223-229` |
 | Elements validation fails (invalid card data) | `submit()` throws to `onError`; no PI created; CT unchanged | `enabler/src/dropin/dropin-embedded.ts:86-90,124-126` |
-| `/payments` fails at Stripe create (CT or Stripe API failure before the PI exists) | wrapped and re-thrown; no PI created; CT unchanged | `processor/src/services/stripe-payment.service.ts:909-911` |
-| A PI on the cart is already `succeeded` / `requires_capture` / `processing` while CT still shows `Authorization/Initial` | request **refused** ("A payment is already in progress for this cart") instead of creating a second PI | `processor/src/services/stripe-payment.service.ts:1085-1094,1309-1315` |
-| Concurrent `GET /payments` on the same cart version | the loser's `createPayment` hits `DuplicateField` on the Payment key and reuses the winner's open PI (attaching it to the cart if needed and re-stamping `ct_payment_id`). Rethrows if the winner is not reusable or cannot be attached | `processor/src/services/stripe-payment.service.ts:952-965,1117-1216` |
+| `/payments` fails at Stripe create (CT or Stripe API failure before the PI exists) | wrapped and re-thrown; no PI created; CT unchanged | `processor/src/services/stripe-payment.service.ts:927-929` |
+| A PI on the cart is already `succeeded` / `requires_capture` / `processing` while CT still shows `Authorization/Initial` | request **refused** ("A payment is already in progress for this cart") instead of creating a second PI | `processor/src/services/stripe-payment.service.ts:1103-1112,1327-1333` |
+| Concurrent `GET /payments` on the same cart version | the loser's `createPayment` hits `DuplicateField` on the Payment key and reuses the winner's open PI (attaching it to the cart if needed and re-stamping `ct_payment_id`). Rethrows if the winner is not reusable or cannot be attached | `processor/src/services/stripe-payment.service.ts:970-983,1135-1234` |
 | Enabler receives non-OK from `/payments` | parsed body thrown to `onError` | `enabler/src/dropin/dropin-embedded.ts:136-139,124-126` |
 | `stripe.confirmPayment()` fails (card declined, 3DS failed) | error to `onError`. PI exists in Stripe; CT Payment holds `Authorization/Initial`. A retried `GET /payments` reuses the PI while it is open and its configuration matches | `enabler/src/dropin/dropin-embedded.ts:170-189,124-126` |
 | `requires_action` other than a bank transfer, or `last_payment_error` | throws to `onError` | `enabler/src/dropin/dropin-embedded.ts:205-216` |
-| Any `/confirmPayments` validation fails (unreadable PI, wrong status, cart binding, `ct_payment_id`, `cart_id`, amount/currency) | throw → 400 `{ outcome: 'rejected', error: 'Payment confirmation failed' }`, scalar-only log; CT stays at `Authorization/Initial` | `processor/src/services/stripe-payment.service.ts:1603-1661`; `processor/src/routes/stripe-payment.route.ts:127-146` |
+| Any `/confirmPayments` validation fails (unreadable PI, wrong status, cart binding, `ct_payment_id`, `cart_id`, amount/currency) | throw → 400 `{ outcome: 'rejected', error: 'Payment confirmation failed' }`, scalar-only log; CT stays at `Authorization/Initial` | `processor/src/services/stripe-payment.service.ts:1621-1679`; `processor/src/routes/stripe-payment.route.ts:127-146` |
 | Synchronous ACH rejection at confirm, e.g. `charge_exceeds_source_limit` | PI never confirms; no order created, cart stays `Active`, Payment `Authorization/Failure`. Async ACH failure instead leaves the order existing and going `Failed` | — |
 
 ## Notes
@@ -167,7 +167,7 @@ Browser                    Enabler                 Processor               Strip
 
 ### Other notes
 
-- **Step 1 detail:** the enabler calls `GET /customer/session` for every cart; the "if cart has `customerId`" decision is taken by the processor, which answers 204 (`processor/src/routes/stripe-payment.route.ts:62-68`; `processor/src/services/stripe-payment.service.ts:657-662`).
-- `setup_future_usage` is sent only when a Stripe customer is bound; under `pi_first` it is never sent, at either resolution site (`processor/src/services/stripe-payment.service.ts:1495-1499,1390-1395,1921-1924`).
+- **Step 1 detail:** the enabler calls `GET /customer/session` for every cart; the "if cart has `customerId`" decision is taken by the processor, which answers 204 (`processor/src/routes/stripe-payment.route.ts:62-68`; `processor/src/services/stripe-payment.service.ts:675-680`).
+- `setup_future_usage` is sent only when a Stripe customer is bound; under `pi_first` it is never sent, at either resolution site (`processor/src/services/stripe-payment.service.ts:1513-1517,1408-1413,1939-1942`).
 - Both behavior-rule resolution sites (`initializeCartPayment` and `createPaymentIntentStripe`) must resolve identically — Stripe validates the deferred element options against the retrieved intent (`business-rules/payment-behavior-rules.md` Rule 2).
-- Webhook-side recording is independent; with the confirm gate it yields one `Authorization/Success` and one `Charge/Success`.
+- Webhook-side recording is independent; with the confirm gate it yields one `Authorization/Success` and one `Charge/Success` on the validated card trace.

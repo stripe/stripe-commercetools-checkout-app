@@ -457,3 +457,64 @@ describe('buildSubscriptionKey', () => {
     expect(SUBSCRIPTION_KEY_BASE).not.toContain('tax');
   });
 });
+
+/**
+ * Money that was given back or released is not settled money. The transaction shapes
+ * are what the connector writes: `charge.refunded` books Refund/Success and Chargeback/Success beside the
+ * charge, `payment_intent.canceled` books Authorization/Failure and CancelAuthorization/Success.
+ */
+describe('resolveTargetPaymentState — refunded and canceled payments', () => {
+  const half = { centAmount: 25000, currencyCode: 'USD' };
+  const charged = (amount = GROSS) => [tx('Authorization', 'Success'), tx('Charge', 'Success', amount)];
+  const refund = (state: string, amount = GROSS) => tx('Refund', state, amount);
+  const refunded = (amount = GROSS) =>
+    payment(...charged(amount), refund('Success', amount), tx('Chargeback', 'Success', amount));
+
+  test('a fully refunded payment does not resolve to Paid', () => {
+    expect(resolveTargetPaymentState([refunded()], GROSS)).toBeUndefined();
+    expect(resolveTargetPaymentState([payment(...charged(), refund('Pending'))], GROSS)).toBeUndefined();
+  });
+
+  test('a refunded payment does not fill the gap of a larger order', () => {
+    expect(resolveTargetPaymentState([refunded(half), payment(...charged(half))], GROSS)).toBeUndefined();
+    // Mirror: the same two payments, neither refunded, do cover it.
+    expect(resolveTargetPaymentState([payment(...charged(half)), payment(...charged(half))], GROSS)).toBe('Paid');
+  });
+
+  test('our refunded payment gives no involvement even when a sibling covers the order', () => {
+    const ours = refunded();
+    const sibling: PaymentLike = {
+      ...payment(coveringCharge()),
+      interfaceId: 'gc_1',
+      paymentMethodInfo: { paymentInterface: 'gift' },
+    };
+    expect(resolveTargetPaymentState([ours], GROSS, [ours, sibling])).toBeUndefined();
+  });
+
+  test('a retried checkout with a refunded attempt and a covering charge resolves to Paid', () => {
+    expect(resolveTargetPaymentState([refunded(), payment(...charged())], GROSS)).toBe('Paid');
+  });
+
+  test('a refunded payment beside a bound pending authorization resolves to Pending', () => {
+    expect(resolveTargetPaymentState([refunded(), REAL.bankTransferAwaitingFunds], GROSS)).toBe('Pending');
+  });
+
+  test('a canceled payment that still shows a pending authorization resolves to nothing', () => {
+    const canceled = payment(
+      tx('Authorization', 'Pending'),
+      tx('Authorization', 'Failure'),
+      tx('CancelAuthorization', 'Success'),
+    );
+    expect(resolveTargetPaymentState([canceled], GROSS)).toBeUndefined();
+  });
+
+  test('a partial refund excludes the whole payment', () => {
+    const partially = payment(...charged({ centAmount: 75000, currencyCode: 'USD' }), refund('Success', half));
+    // 750.00 charged and 250.00 refunded would net to the 500.00 gross: it is still left for review.
+    expect(resolveTargetPaymentState([partially], GROSS)).toBeUndefined();
+  });
+
+  test('a failed refund leaves the payment counted', () => {
+    expect(resolveTargetPaymentState([payment(...charged(), refund('Failure'))], GROSS)).toBe('Paid');
+  });
+});
